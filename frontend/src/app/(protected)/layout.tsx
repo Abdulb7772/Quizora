@@ -1,0 +1,19 @@
+import { connection } from "next/server";
+import { redirect } from "next/navigation";
+
+import { auth } from "@/auth";
+
+export const instant = false;
+
+export default async function ProtectedLayout({
+  children,
+}: Readonly<{ children: React.ReactNode }>) {
+  await connection();
+  const session = await auth();
+
+  if (!session?.user) {
+    redirect("/login");
+  }
+
+  return children;
+}
