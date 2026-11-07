@@ -6,6 +6,7 @@ import jsPDF from "jspdf";
 import {
   getSchoolRollSlipDetails,
   saveStudentAccount,
+  uploadStudentPhotoAction,
 } from "@/app/(protected)/school-admin/students/actions";
 import { showConfirmation, showError } from "@/lib/toast";
 import {
@@ -15,11 +16,9 @@ import {
   datesheetsStorageKey,
   generateStudentPassword,
   studentsStorageKey,
-  termsStorageKey,
   type SchoolClass,
   type SchoolStudent,
   type DatesheetEntry,
-  type SchoolTerm,
 } from "@/lib/school-admin-data";
 
 function classNumber(className: string) {
@@ -72,6 +71,8 @@ export default function StudentsPage() {
   const [classId, setClassId] = useState("");
   const [selectedClassId, setSelectedClassId] = useState("all");
   const [portalPassword, setPortalPassword] = useState("");
+  const [photoUrl, setPhotoUrl] = useState<string | undefined>();
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -89,8 +90,6 @@ export default function StudentsPage() {
   }, []);
 
   const selectedClass = classes.find((classGroup) => classGroup.id === classId);
-  const activeTerms = readStoredData<SchoolTerm[]>(termsStorageKey, [])
-    .filter((term) => term.active !== false);
 
   const openNewStudentForm = () => {
     setEditingStudentId(null);
@@ -98,6 +97,7 @@ export default function StudentsPage() {
     setEmail("");
     setClassId("");
     setPortalPassword(generateStudentPassword());
+    setPhotoUrl(undefined);
     setError("");
     setIsFormOpen(true);
   };
@@ -108,6 +108,7 @@ export default function StudentsPage() {
     setEmail(student.email);
     setClassId(student.classId);
     setPortalPassword(student.portalPassword);
+    setPhotoUrl(student.photoUrl);
     setError("");
     setIsFormOpen(true);
   };
@@ -155,6 +156,7 @@ export default function StudentsPage() {
       rollNumber: generatedRollNumber,
       classId,
       portalPassword: portalPassword || generateStudentPassword(),
+      ...(photoUrl ? { photoUrl } : {}),
     };
     if (!editingStudentId) {
       const accountResult = await saveStudentAccount({
@@ -246,15 +248,8 @@ export default function StudentsPage() {
 
     const school = schoolResult.school;
     const studentClass = classes.find((classGroup) => classGroup.id === student.classId);
-    const activeTermIds = new Set(
-      activeTerms.map((term) => term.id),
-    );
-    if (!activeTermIds.size) {
-      showError("Mark at least one term as active before generating roll number slips.");
-      return;
-    }
     const datesheet = readStoredData<DatesheetEntry[]>(datesheetsStorageKey, [])
-      .filter((entry) => entry.classId === student.classId && activeTermIds.has(entry.termId))
+      .filter((entry) => entry.classId === student.classId)
       .sort((first, second) => first.date.localeCompare(second.date));
     const pdf = new jsPDF({ unit: "mm", format: "a4" });
     pdf.setFillColor(248, 250, 252);
@@ -309,8 +304,24 @@ export default function StudentsPage() {
     let y = 184;
     datesheet.forEach((entry) => {
       pdf.setTextColor(30, 41, 59);
-      pdf.text(`${entry.date}  ·  ${entry.subject}`, 25, y);
-      if (entry.startTime) pdf.text(`${entry.startTime}${entry.endTime ? ` – ${entry.endTime}` : ""}`, 145, y);
+      const examDate = new Date(`${entry.date}T00:00:00`);
+      const dateLabel = new Intl.DateTimeFormat("en", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      }).format(examDate);
+      const dayLabel = new Intl.DateTimeFormat("en", {
+        weekday: "short",
+      }).format(examDate);
+      pdf.text(`${dateLabel} · ${dayLabel}`, 25, y);
+      pdf.text(entry.subject, 75, y);
+      if (entry.startTime) {
+        pdf.text(
+          `${entry.startTime}${entry.endTime ? ` – ${entry.endTime}` : ""}`,
+          145,
+          y,
+        );
+      }
       y += 9;
     });
     if (!datesheet.length) {
@@ -324,6 +335,89 @@ export default function StudentsPage() {
     pdf.text("Please bring this slip to the examination hall.", 20, 269);
     pdf.save(`quizora-roll-slip-${student.rollNumber}.pdf`);
     showConfirmation(`Roll number slip downloaded for ${student.name}.`);
+  };
+
+  const downloadReportCard = async (student: SchoolStudent) => {
+    const studentClass = classes.find((classGroup) => classGroup.id === student.classId);
+    const pdf = new jsPDF({ unit: "mm", format: "a4" });
+    pdf.setFillColor(248, 250, 252);
+    pdf.rect(0, 0, 210, 297, "F");
+    pdf.setFillColor(7, 17, 31);
+    pdf.rect(0, 0, 210, 34, "F");
+    pdf.setTextColor(255, 255, 255);
+    pdf.setFontSize(18);
+    pdf.text("STUDENT REPORT CARD", 20, 17);
+    pdf.setFontSize(9);
+    pdf.setTextColor(165, 243, 252);
+    pdf.text("Academic performance summary", 20, 25);
+
+    if (student.photoUrl) {
+      try {
+        const photoResponse = await fetch(student.photoUrl);
+        if (photoResponse.ok) {
+          const photoBlob = await photoResponse.blob();
+          const photoDataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(new Error("Could not read student photo."));
+            reader.readAsDataURL(photoBlob);
+          });
+          pdf.addImage(photoDataUrl, "JPEG", 160, 42, 30, 30);
+        }
+      } catch {
+        // The report remains usable if the remote photo cannot be fetched.
+      }
+    }
+
+    pdf.setTextColor(15, 23, 42);
+    pdf.setFontSize(13);
+    pdf.text(student.name, 20, 52);
+    pdf.setFontSize(10);
+    pdf.setTextColor(71, 85, 105);
+    pdf.text(`Roll number: ${student.rollNumber}`, 20, 60);
+    pdf.text(`Class: ${studentClass ? `${studentClass.name} - Section ${studentClass.section}` : "—"}`, 20, 67);
+
+    pdf.setTextColor(7, 17, 31);
+    pdf.setFontSize(11);
+    pdf.text("Remarks", 20, 88);
+    pdf.setDrawColor(203, 213, 225);
+    pdf.setFillColor(255, 255, 255);
+    pdf.roundedRect(20, 93, 170, 25, 2, 2, "FD");
+    pdf.setTextColor(71, 85, 105);
+    pdf.setFontSize(9);
+    pdf.text("Satisfactory performance. Continue working consistently.", 26, 107);
+
+    pdf.setTextColor(7, 17, 31);
+    pdf.setFontSize(11);
+    pdf.text("Grading scheme", 20, 133);
+    const gradingRows = [
+      ["A+", "90 - 100%", "Outstanding"],
+      ["A", "80 - 89%", "Excellent"],
+      ["B", "70 - 79%", "Very good"],
+      ["C", "60 - 69%", "Good"],
+      ["D", "50 - 59%", "Satisfactory"],
+      ["F", "Below 50%", "Needs improvement"],
+    ];
+    const columnX = [20, 55, 105];
+    pdf.setFillColor(7, 17, 31);
+    pdf.rect(20, 139, 170, 8, "F");
+    pdf.setTextColor(255, 255, 255);
+    pdf.setFontSize(8);
+    ["Grade", "Percentage", "Description"].forEach((label, index) => pdf.text(label, columnX[index], 144));
+    gradingRows.forEach((row, index) => {
+      const y = 147 + index * 8;
+      if (index % 2 === 0) {
+        pdf.setFillColor(241, 245, 249);
+        pdf.rect(20, y, 170, 8, "F");
+      }
+      pdf.setTextColor(51, 65, 85);
+      row.forEach((value, valueIndex) => pdf.text(value, columnX[valueIndex], y + 5));
+    });
+    pdf.setTextColor(100, 116, 139);
+    pdf.setFontSize(8);
+    pdf.text("This report card is generated by Quizora.", 20, 205);
+    pdf.save(`quizora-report-card-${student.rollNumber}.pdf`);
+    showConfirmation(`Report card downloaded for ${student.name}.`);
   };
 
   return (
@@ -375,7 +469,8 @@ export default function StudentsPage() {
                       <td className="px-5 py-4 font-mono text-amber-200">{student.portalPassword}</td>
                       <td className="px-5 py-4">{studentClass ? `${studentClass.name} — ${studentClass.section}` : "Class unavailable"}</td>
                       <td className="whitespace-nowrap px-5 py-4">
-                        <button className="mr-3 rounded-lg border border-cyan-300/30 bg-cyan-300/10 px-3 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/20 hover:text-white" onClick={() => downloadStudentSlip(student)} title={activeTerms.length ? "Generate roll slip for active terms" : "Mark a term as active first"} type="button">Download slip</button>
+                        <button className="mr-3 rounded-lg border border-cyan-300/30 bg-cyan-300/10 px-3 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/20 hover:text-white" onClick={() => downloadStudentSlip(student)} title="Generate roll slip with the class datesheet" type="button">Download slip</button>
+                        <button className="mr-3 rounded-lg border border-emerald-300/30 bg-emerald-300/10 px-3 py-2 text-sm font-semibold text-emerald-100 transition hover:bg-emerald-300/20 hover:text-white" onClick={() => downloadReportCard(student)} title="Generate one-page report card" type="button">Report card</button>
                         <button className="rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-slate-300 transition hover:border-white/20 hover:text-white" onClick={() => openEditStudentForm(student)} type="button">Manage</button>
                       </td>
                     </tr>
@@ -453,6 +548,43 @@ export default function StudentsPage() {
                   </p>
                 </div>
               ) : null}
+              <div className="rounded-xl border border-white/10 bg-slate-950/25 p-3">
+                <label className="block text-sm font-medium text-slate-200">
+                  Student picture
+                  <input
+                    accept="image/jpeg,image/png,image/webp"
+                    className="mt-2 block w-full text-sm text-slate-400 file:mr-3 file:rounded-lg file:border-0 file:bg-cyan-300/15 file:px-3 file:py-2 file:font-semibold file:text-cyan-100 hover:file:bg-cyan-300/25"
+                    disabled={isUploadingPhoto}
+                    onChange={async (event) => {
+                      const file = event.target.files?.[0];
+                      if (!file) return;
+                      setError("");
+                      setIsUploadingPhoto(true);
+                      const formData = new FormData();
+                      formData.set("photo", file);
+                      const result = await uploadStudentPhotoAction(formData);
+                      setIsUploadingPhoto(false);
+                      if (result.error || !result.photoUrl) {
+                        setError(result.error ?? "Could not upload the student photo.");
+                        return;
+                      }
+                      setPhotoUrl(result.photoUrl);
+                    }}
+                    type="file"
+                  />
+                </label>
+                <p className="mt-1 text-xs text-slate-500">
+                  {isUploadingPhoto
+                    ? "Uploading picture..."
+                    : photoUrl
+                      ? "Picture uploaded. It will be printed on the report card."
+                      : "PNG, JPG, or WebP up to 5 MB."}
+                </p>
+                {photoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img alt={`${name} preview`} className="mt-3 h-16 w-16 rounded-lg object-cover ring-1 ring-cyan-300/30" src={photoUrl} />
+                ) : null}
+              </div>
               <label className="block text-sm font-medium text-slate-200">
                 Portal password
                 <input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 font-mono text-white outline-none focus:border-cyan-300/60" onChange={(event) => setPortalPassword(event.target.value)} value={portalPassword} />

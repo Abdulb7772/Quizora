@@ -20,6 +20,7 @@ export type SchoolStudent = {
   rollNumber: string;
   classId: string;
   portalPassword: string;
+  photoUrl?: string;
 };
 
 export type DatesheetEntry = {
