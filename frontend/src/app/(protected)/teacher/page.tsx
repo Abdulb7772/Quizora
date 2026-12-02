@@ -31,10 +31,15 @@ type LiveAttempt = {
   location: {
     latitude: number;
     longitude: number;
+    label: string | null;
     accuracy: number | null;
     capturedAt: string;
   } | null;
 };
+
+function formatCoordinate(value: number, positive: string, negative: string) {
+  return `${Math.abs(value).toFixed(5)}° ${value >= 0 ? positive : negative}`;
+}
 
 export default function TeacherDashboardPage() {
   const [classes, setClasses] = useState<SchoolClass[]>(defaultClasses);
@@ -44,6 +49,7 @@ export default function TeacherDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [restartingAttemptId, setRestartingAttemptId] = useState("");
+  const [copiedLocationId, setCopiedLocationId] = useState("");
 
   const refreshLiveAttempts = useCallback(async (activeAssessments: TeacherAssessment[]) => {
     try {
@@ -193,6 +199,27 @@ export default function TeacherDashboardPage() {
     }
   };
 
+  const copyLocation = async (attempt: LiveAttempt) => {
+    if (!attempt.location) return;
+    const coordinates = [
+      `${formatCoordinate(attempt.location.latitude, "N", "S")} latitude`,
+      `${formatCoordinate(attempt.location.longitude, "E", "W")} longitude`,
+    ].join(", ");
+    const copiedValue = attempt.location.label
+      ? `${attempt.location.label} (${coordinates})`
+      : coordinates;
+    try {
+      await navigator.clipboard.writeText(copiedValue);
+      setCopiedLocationId(attempt.id);
+    } catch (copyError) {
+      setError(
+        copyError instanceof Error
+          ? `Could not copy location: ${copyError.message}`
+          : "Could not copy location.",
+      );
+    }
+  };
+
   return (
     <div className="space-y-8">
       <header className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
@@ -293,11 +320,43 @@ export default function TeacherDashboardPage() {
                                 Time remaining: {Math.floor(attempt.remainingSeconds / 60)}m {attempt.remainingSeconds % 60}s
                               </p>
                             ) : null}
-                            <p className="mt-1 text-xs text-slate-500">
-                              {attempt.location
-                                ? `Location at start: ${attempt.location.latitude.toFixed(5)}, ${attempt.location.longitude.toFixed(5)}${attempt.location.accuracy !== null ? ` (±${Math.round(attempt.location.accuracy)}m)` : ""}`
-                                : "Location unavailable (permission denied or unavailable)."}
-                            </p>
+                            {attempt.location ? (
+                              <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-cyan-200/10 bg-slate-950/35 p-3">
+                                <span aria-hidden="true" className="text-lg text-cyan-200">⌖</span>
+                                <div className="text-xs">
+                                  <p className="font-semibold text-slate-200">Login location</p>
+                                  {attempt.location.label ? (
+                                    <p className="mt-1 text-sm font-semibold text-cyan-100">
+                                      {attempt.location.label}
+                                    </p>
+                                  ) : (
+                                    <p className="mt-1 text-amber-200">
+                                      Location name not yet saved in MongoDB
+                                    </p>
+                                  )}
+                                  <p className="mt-1 text-slate-500">
+                                    {formatCoordinate(attempt.location.latitude, "North", "South")} ·{" "}
+                                    {formatCoordinate(attempt.location.longitude, "East", "West")}
+                                  </p>
+                                  {attempt.location.accuracy !== null ? (
+                                    <p className="mt-1 text-slate-500">
+                                      Accurate to about {Math.round(attempt.location.accuracy)} meters
+                                    </p>
+                                  ) : null}
+                                </div>
+                                <button
+                                  className="ml-auto rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold text-cyan-100 transition hover:border-cyan-200/30 hover:bg-cyan-200/10"
+                                  onClick={() => void copyLocation(attempt)}
+                                  type="button"
+                                >
+                                  {copiedLocationId === attempt.id ? "Copied" : "Copy location"}
+                                </button>
+                              </div>
+                            ) : (
+                              <p className="mt-2 text-xs text-slate-500">
+                                Location unavailable (permission denied or unavailable).
+                              </p>
+                            )}
                           </div>
                           {attempt.status === "interrupted" && (attempt.remainingSeconds ?? 0) > 0 ? (
                             <button

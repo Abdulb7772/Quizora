@@ -76,6 +76,15 @@ export default function StudentTestsPage() {
   const mouseWarningRef = useRef(false);
   const attemptEndingRef = useRef(false);
   const restartHandledRef = useRef(false);
+  const answersRef = useRef(answers);
+  const questionIndexRef = useRef(questionIndex);
+  const remainingSecondsRef = useRef(remainingSeconds);
+
+  useEffect(() => {
+    answersRef.current = answers;
+    questionIndexRef.current = questionIndex;
+    remainingSecondsRef.current = remainingSeconds;
+  }, [answers, questionIndex, remainingSeconds]);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,7 +143,7 @@ export default function StudentTestsPage() {
     assessment: TeacherAssessment,
     finalAnswers: Record<string, number>,
     reason: StudentAttempt["reason"],
-    timeLeft = remainingSeconds,
+    timeLeft = remainingSecondsRef.current,
   ) => {
     if (attemptEndingRef.current) return;
     attemptEndingRef.current = true;
@@ -144,7 +153,7 @@ export default function StudentTestsPage() {
         reason,
         remainingSeconds: timeLeft,
         answers: finalAnswers,
-        questionIndex,
+        questionIndex: questionIndexRef.current,
       });
       if (finishResult.error) {
         attemptEndingRef.current = false;
@@ -185,35 +194,47 @@ export default function StudentTestsPage() {
     setAttempts(nextAttempts);
     setActiveAssessment(null);
     setStarted(false);
+    remainingSecondsRef.current = 0;
     setAnswers({});
     setQuestionIndex(0);
     restartHandledRef.current = false;
     router.replace("/student/tests?mode=taken");
-  }, [mcqs, questionIndex, remainingSeconds, router, student]);
+  }, [mcqs, router, student]);
 
   useEffect(() => {
-    if (!started || !activeAssessment || remainingSeconds <= 0) return;
+    if (!started || !activeAssessment || remainingSecondsRef.current <= 0) return;
     const timer = window.setInterval(() => {
-      setRemainingSeconds((seconds) => {
-        if (seconds <= 1) {
-          window.clearInterval(timer);
-          void submitAttempt(activeAssessment, answers, "time-ended", 0);
-          return 0;
-        }
-        return seconds - 1;
-      });
+      const seconds = remainingSecondsRef.current;
+      if (seconds <= 1) {
+        remainingSecondsRef.current = 0;
+        setRemainingSeconds(0);
+        window.clearInterval(timer);
+        void submitAttempt(activeAssessment, answersRef.current, "time-ended", 0);
+        return;
+      }
+
+      const nextSeconds = seconds - 1;
+      remainingSecondsRef.current = nextSeconds;
+      setRemainingSeconds(nextSeconds);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [started, activeAssessment, remainingSeconds, answers, submitAttempt]);
+  }, [started, activeAssessment, submitAttempt]);
 
   useEffect(() => {
     if (!started || mode !== "exam") return;
     const handleKeyDown = () => {
-      if (activeAssessment) void submitAttempt(activeAssessment, answers, "keyboard");
+      if (activeAssessment) {
+        void submitAttempt(
+          activeAssessment,
+          answersRef.current,
+          "keyboard",
+          remainingSecondsRef.current,
+        );
+      }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [started, mode, activeAssessment, answers, submitAttempt]);
+  }, [started, mode, activeAssessment, submitAttempt]);
 
   useEffect(() => {
     if (!started || mode !== "exam") return;
@@ -222,17 +243,22 @@ export default function StudentTestsPage() {
     const enterWarning = () => {
       if (mouseWarningRef.current) return;
       mouseWarningRef.current = true;
-      setMouseWarningSeconds(60);
+      let secondsLeft = 10;
+      setMouseWarningSeconds(secondsLeft);
       countdown = window.setInterval(() => {
-        setMouseWarningSeconds((seconds) => {
-          if (seconds === null) return null;
-          if (seconds <= 1) {
-            if (countdown !== null) window.clearInterval(countdown);
-            if (activeAssessment) void submitAttempt(activeAssessment, answers, "mouse-left", remainingSeconds);
-            return 0;
+        secondsLeft -= 1;
+        setMouseWarningSeconds(secondsLeft);
+        if (secondsLeft <= 0) {
+          if (countdown !== null) window.clearInterval(countdown);
+          if (activeAssessment) {
+            void submitAttempt(
+              activeAssessment,
+              answersRef.current,
+              "mouse-left",
+              remainingSecondsRef.current,
+            );
           }
-          return seconds - 1;
-        });
+        }
       }, 1000);
     };
     const leaveWarning = () => enterWarning();
@@ -254,7 +280,7 @@ export default function StudentTestsPage() {
       window.removeEventListener("focus", returnToScreen);
       if (countdown !== null) window.clearInterval(countdown);
     };
-  }, [started, mode, activeAssessment, answers, remainingSeconds, submitAttempt]);
+  }, [started, mode, activeAssessment, submitAttempt]);
 
   useEffect(() => {
     if (mode !== "taken" || !dataLoaded) return;
@@ -278,6 +304,10 @@ export default function StudentTestsPage() {
 
         restartHandledRef.current = true;
         attemptEndingRef.current = false;
+        mouseWarningRef.current = false;
+        answersRef.current = result.attempt.answers;
+        questionIndexRef.current = Math.min(result.attempt.questionIndex, Math.max(questionCount - 1, 0));
+        remainingSecondsRef.current = result.attempt.remainingSeconds;
         setLoadError("");
         setActiveAssessment(assessment);
         setAnswers(result.attempt.answers);
@@ -344,9 +374,13 @@ export default function StudentTestsPage() {
       }
       attemptEndingRef.current = false;
       restartHandledRef.current = false;
+      mouseWarningRef.current = false;
+      answersRef.current = result.answers ?? {};
+      questionIndexRef.current = Math.min(result.questionIndex ?? 0, Math.max(currentMcqs.length - 1, 0));
+      remainingSecondsRef.current = result.remainingSeconds ?? (assessment.durationMinutes ?? 45) * 60;
       setActiveAssessment(assessment);
-      setAnswers(result.answers);
-      setQuestionIndex(Math.min(result.questionIndex, Math.max(currentMcqs.length - 1, 0)));
+      setAnswers(result.answers ?? {});
+      setQuestionIndex(Math.min(result.questionIndex ?? 0, Math.max(currentMcqs.length - 1, 0)));
       setRemainingSeconds(result.remainingSeconds ?? (assessment.durationMinutes ?? 45) * 60);
       setStarted(true);
     } catch (error) {
@@ -385,7 +419,11 @@ export default function StudentTestsPage() {
                 <button
                   className={`w-full rounded-xl border px-4 py-3 text-left text-sm transition ${answers[currentMcq.id] === index ? "border-cyan-300 bg-cyan-300/15 text-white" : "border-white/10 bg-slate-950/30 text-slate-300 hover:border-cyan-300/40"}`}
                   key={`${currentMcq.id}-${index}`}
-                  onClick={() => setAnswers((current) => ({ ...current, [currentMcq.id]: index }))}
+                  onClick={() => {
+                    const nextAnswers = { ...answersRef.current, [currentMcq.id]: index };
+                    answersRef.current = nextAnswers;
+                    setAnswers(nextAnswers);
+                  }}
                   type="button"
                 >
                   <span className="mr-3 font-bold text-cyan-300">{String.fromCharCode(65 + index)}</span>{option}
@@ -393,9 +431,30 @@ export default function StudentTestsPage() {
               ))}
             </div>
             <div className="mt-6 flex justify-between gap-3">
-              <button className="rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-300 disabled:opacity-40" disabled={questionIndex === 0} onClick={() => setQuestionIndex((index) => index - 1)} type="button">Previous</button>
+              <button
+                className="rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-300 disabled:opacity-40"
+                disabled={questionIndex === 0}
+                onClick={() => {
+                  const previousIndex = Math.max(0, questionIndexRef.current - 1);
+                  questionIndexRef.current = previousIndex;
+                  setQuestionIndex(previousIndex);
+                }}
+                type="button"
+              >
+                Previous
+              </button>
               {questionIndex < currentMcqs.length - 1 ? (
-                <button className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-semibold text-slate-950" onClick={() => setQuestionIndex((index) => index + 1)} type="button">Next</button>
+                <button
+                  className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-semibold text-slate-950"
+                  onClick={() => {
+                    const nextIndex = Math.min(questionIndexRef.current + 1, currentMcqs.length - 1);
+                    questionIndexRef.current = nextIndex;
+                    setQuestionIndex(nextIndex);
+                  }}
+                  type="button"
+                >
+                  Next
+                </button>
               ) : (
                 <button className="rounded-xl bg-emerald-300 px-4 py-3 text-sm font-semibold text-slate-950" onClick={() => submitAttempt(activeAssessment, answers, "completed")} type="button">Submit test</button>
               )}

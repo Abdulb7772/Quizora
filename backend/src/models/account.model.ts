@@ -168,6 +168,30 @@ export class AccountModel {
       .findOne({ _id: new ObjectId(id) });
   }
 
+  async updateLoginLocationLabel(
+    id: string,
+    latitude: number,
+    longitude: number,
+    label: string,
+  ): Promise<boolean> {
+    const { ObjectId } = await import("mongodb");
+
+    if (!ObjectId.isValid(id)) {
+      return false;
+    }
+
+    const result = await this.database.collection<UserRecord>("users").updateOne(
+      {
+        _id: new ObjectId(id),
+        "latestLoginLocation.latitude": latitude,
+        "latestLoginLocation.longitude": longitude,
+      },
+      { $set: { "latestLoginLocation.label": label } },
+    );
+
+    return result.matchedCount === 1;
+  }
+
   async updatePassword(id: string, passwordHash: string): Promise<boolean> {
     const { ObjectId } = await import("mongodb");
 

@@ -16,6 +16,7 @@ const locationSchema = z.object({
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
   accuracy: z.number().nonnegative().optional(),
+  label: z.string().trim().min(1).max(300).optional(),
   capturedAt: z.string().datetime(),
 }).nullable().optional();
 
@@ -238,6 +239,15 @@ export async function startStudentAssessment(input: unknown) {
   const startedAt = new Date();
   const durationMinutes =
     typeof assessment.durationMinutes === "number" ? assessment.durationMinutes : 45;
+  const loginLocation = account.latestLoginLocation;
+  const attemptLocation = loginLocation
+    ? {
+        latitude: loginLocation.latitude,
+        longitude: loginLocation.longitude,
+        ...(loginLocation.label ? { label: loginLocation.label } : {}),
+        capturedAt: loginLocation.capturedAt.toISOString(),
+      }
+    : parsed.data.location ?? null;
   await attempts.updateOne(
     {
       schoolId: account.schoolId,
@@ -252,7 +262,7 @@ export async function startStudentAssessment(input: unknown) {
         remainingSeconds: durationMinutes * 60,
         questionIndex: 0,
         answers: {},
-        location: parsed.data.location ?? null,
+        location: attemptLocation,
       },
       $setOnInsert: {
         schoolId: account.schoolId,

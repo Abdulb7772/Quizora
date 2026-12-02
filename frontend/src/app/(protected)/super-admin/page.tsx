@@ -16,9 +16,10 @@ export default async function SuperAdminDashboardPage() {
   const hasDatabaseConfig = Boolean(
     process.env.MONGODB_URI && process.env.MONGODB_DB_NAME,
   );
-  const accounts = hasDatabaseConfig
-    ? await new AccountModel(await getDatabase()).list()
-    : [];
+  const accountModel = hasDatabaseConfig
+    ? new AccountModel(await getDatabase())
+    : null;
+  const accounts = accountModel ? await accountModel.list() : [];
   const schoolsById = new Map<string, DashboardSchool>();
 
   for (const account of accounts) {
@@ -29,12 +30,22 @@ export default async function SuperAdminDashboardPage() {
     const schoolId = account.schoolId ?? "unassigned";
     const school = schoolsById.get(schoolId) ?? { id: schoolId, accounts: [] };
     const storedLocation = account.latestLoginLocation;
-    const locationLabel = storedLocation
-      ? (await resolveLocationLabel(
+    let locationLabel = storedLocation?.label;
+    if (storedLocation && !locationLabel && accountModel) {
+      locationLabel =
+        (await resolveLocationLabel(
           storedLocation.latitude,
           storedLocation.longitude,
-        )) ?? storedLocation.label
-      : undefined;
+        )) ?? undefined;
+      if (locationLabel) {
+        await accountModel.updateLoginLocationLabel(
+          account._id.toString(),
+          storedLocation.latitude,
+          storedLocation.longitude,
+          locationLabel,
+        );
+      }
+    }
     const dashboardAccount: DashboardAccount = {
       id: account._id.toString(),
       name: account.name,

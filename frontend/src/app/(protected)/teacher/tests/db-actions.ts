@@ -150,7 +150,7 @@ export async function loadTeacherLiveAttempts(input: unknown) {
   const students = studentIds.length
     ? await database.collection("users").find(
         { _id: { $in: studentIds }, schoolId: session.user.schoolId, role: "student" },
-        { projection: { name: 1, rollNumber: 1 } },
+      { projection: { name: 1, rollNumber: 1, latestLoginLocation: 1 } },
       ).toArray()
     : [];
   const studentsById = new Map(students.map((student) => [student._id.toString(), student]));
@@ -160,6 +160,7 @@ export async function loadTeacherLiveAttempts(input: unknown) {
     attempts: attempts.flatMap((attempt) => {
       const student = studentsById.get(String(attempt.studentId));
       if (!student) return [];
+      const location = attempt.location ?? student.latestLoginLocation;
       return [{
         id: String(attempt._id),
         studentId: String(attempt.studentId),
@@ -173,17 +174,23 @@ export async function loadTeacherLiveAttempts(input: unknown) {
         remainingSeconds:
           typeof attempt.remainingSeconds === "number" ? attempt.remainingSeconds : null,
         location:
-          attempt.location &&
-          typeof attempt.location.latitude === "number" &&
-          typeof attempt.location.longitude === "number"
+          location &&
+          typeof location.latitude === "number" &&
+          typeof location.longitude === "number"
             ? {
-                latitude: attempt.location.latitude,
-                longitude: attempt.location.longitude,
+                latitude: location.latitude,
+                longitude: location.longitude,
+                label:
+                  typeof location.label === "string"
+                    ? location.label
+                    : typeof student.latestLoginLocation?.label === "string"
+                      ? student.latestLoginLocation.label
+                      : null,
                 accuracy:
-                  typeof attempt.location.accuracy === "number"
-                    ? attempt.location.accuracy
+                  typeof location.accuracy === "number"
+                    ? location.accuracy
                     : null,
-                capturedAt: String(attempt.location.capturedAt ?? ""),
+                capturedAt: String(location.capturedAt ?? ""),
               }
             : null,
       }];
@@ -226,7 +233,7 @@ export async function restartTeacherAssessmentAttempt(input: unknown) {
   }
 
   const now = new Date();
-  await database.collection("teacher_assessment_attempts").updateOne(
+  const result = await database.collection("teacher_assessment_attempts").updateOne(
     {
       _id: attempt._id,
       schoolId: session.user.schoolId,
@@ -243,5 +250,8 @@ export async function restartTeacherAssessmentAttempt(input: unknown) {
       $unset: { resumeAcknowledgedAt: "" },
     },
   );
+  if (!result.matchedCount) {
+    return { error: "This student attempt has already changed. Refresh and try again." };
+  }
   return { error: null };
 }
