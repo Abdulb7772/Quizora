@@ -1,12 +1,13 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { ErrorMessage, Field, Form, Formik } from "formik";
+import { useEffect, useState } from "react";
 import jsPDF from "jspdf";
+import * as Yup from "yup";
 
 import {
   getSchoolRollSlipDetails,
   saveStudentAccount,
-  uploadStudentPhotoAction,
 } from "@/app/(protected)/school-admin/students/actions";
 import { showConfirmation, showError } from "@/lib/toast";
 import {
@@ -20,6 +21,27 @@ import {
   type SchoolStudent,
   type DatesheetEntry,
 } from "@/lib/school-admin-data";
+import { emailField, loginPasswordField, nameField } from "@/lib/validation";
+
+const fieldClass =
+  "mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60";
+
+const studentSchema = Yup.object({
+  name: nameField,
+  email: emailField,
+  classId: Yup.string()
+    .trim()
+    .max(80, "Class must be 80 characters or less.")
+    .required("Choose a class."),
+  portalPassword: loginPasswordField,
+});
+
+type StudentFormValues = {
+  name: string;
+  email: string;
+  classId: string;
+  portalPassword: string;
+};
 
 function classNumber(className: string) {
   const numericPart = className.match(/\d+/)?.[0] ?? "0";
@@ -64,16 +86,9 @@ export default function StudentsPage() {
   const [students, setStudents] = useState<SchoolStudent[]>([]);
   const [classes, setClasses] = useState<SchoolClass[]>(defaultClasses);
   const [hydrated, setHydrated] = useState(false);
-  const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [classId, setClassId] = useState("");
+  const [formValues, setFormValues] = useState<StudentFormValues | null>(null);
   const [selectedClassId, setSelectedClassId] = useState("all");
-  const [portalPassword, setPortalPassword] = useState("");
-  const [photoUrl, setPhotoUrl] = useState<string | undefined>();
-  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
-  const [error, setError] = useState("");
 
   useEffect(() => {
     const storedStudents = readStoredData<SchoolStudent[]>(studentsStorageKey, []).map(
@@ -82,105 +97,36 @@ export default function StudentsPage() {
         portalPassword: student.portalPassword ?? generateStudentPassword(),
       }),
     );
-    // The browser-only storage must be loaded after the first identical server/client render.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setStudents(storedStudents);
-    setClasses(readStoredData(classesStorageKey, defaultClasses));
-    setHydrated(true);
+    // Load browser-only data after the deterministic first render.
+    queueMicrotask(() => {
+      setStudents(storedStudents);
+      setClasses(readStoredData(classesStorageKey, defaultClasses));
+      setHydrated(true);
+    });
   }, []);
-
-  const selectedClass = classes.find((classGroup) => classGroup.id === classId);
 
   const openNewStudentForm = () => {
     setEditingStudentId(null);
-    setName("");
-    setEmail("");
-    setClassId("");
-    setPortalPassword(generateStudentPassword());
-    setPhotoUrl(undefined);
-    setError("");
-    setIsFormOpen(true);
+    setFormValues({
+      name: "",
+      email: "",
+      classId: "",
+      portalPassword: generateStudentPassword(),
+    });
   };
 
   const openEditStudentForm = (student: SchoolStudent) => {
     setEditingStudentId(student.id);
-    setName(student.name);
-    setEmail(student.email);
-    setClassId(student.classId);
-    setPortalPassword(student.portalPassword);
-    setPhotoUrl(student.photoUrl);
-    setError("");
-    setIsFormOpen(true);
+    setFormValues({
+      name: student.name,
+      email: student.email,
+      classId: student.classId,
+      portalPassword: student.portalPassword,
+    });
   };
 
   const closeForm = () => {
-    setIsFormOpen(false);
-    setError("");
-  };
-
-  const saveStudent = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const cleanName = name.trim();
-    const cleanEmail = email.trim();
-
-    if (!cleanName || !cleanEmail || !classId) {
-      setError("Name, email, and class are all required.");
-      return;
-    }
-
-    if (!selectedClass) {
-      setError("Choose a valid class for this student.");
-      return;
-    }
-
-    const existingStudent = students.find((student) => student.id === editingStudentId);
-    let generatedRollNumber: string;
-    try {
-      generatedRollNumber =
-        existingStudent?.classId === classId
-          ? existingStudent.rollNumber
-          : nextRollNumber(selectedClass, students, editingStudentId);
-    } catch (generationError) {
-      setError(
-        generationError instanceof Error
-          ? generationError.message
-          : "Could not generate a roll number.",
-      );
-      return;
-    }
-
-    const nextStudent: SchoolStudent = {
-      id: editingStudentId ?? `student-${crypto.randomUUID()}`,
-      name: cleanName,
-      email: cleanEmail,
-      rollNumber: generatedRollNumber,
-      classId,
-      portalPassword: portalPassword || generateStudentPassword(),
-      ...(photoUrl ? { photoUrl } : {}),
-    };
-    if (!editingStudentId) {
-      const accountResult = await saveStudentAccount({
-        name: cleanName,
-        email: cleanEmail,
-        rollNumber: generatedRollNumber,
-        classId,
-        password: nextStudent.portalPassword,
-      });
-      if (accountResult.error) {
-        setError(accountResult.error);
-        return;
-      }
-    }
-
-    const nextStudents = editingStudentId
-      ? students.map((student) =>
-          student.id === editingStudentId ? nextStudent : student,
-        )
-      : [...students, nextStudent];
-
-    setStudents(nextStudents);
-    window.localStorage.setItem(studentsStorageKey, JSON.stringify(nextStudents));
-    closeForm();
+    setFormValues(null);
   };
 
   const visibleStudents = students.filter(
@@ -193,7 +139,7 @@ export default function StudentsPage() {
 
   const downloadCredentialsPdf = () => {
     if (!visibleStudents.length) {
-      setError("There are no students in the selected class.");
+      showError("There are no students in the selected class.");
       return;
     }
 
@@ -293,11 +239,14 @@ export default function StudentsPage() {
     pdf.setFontSize(10);
     pdf.text("Student", 30, 116);
     pdf.text("Roll number", 30, 136);
+    pdf.text("Portal password", 30, 156);
     pdf.setTextColor(15, 23, 42);
     pdf.setFontSize(15);
     pdf.text(student.name, 75, 116);
     pdf.setFontSize(20);
     pdf.text(student.rollNumber, 75, 136);
+    pdf.setFontSize(14);
+    pdf.text(student.portalPassword, 75, 156);
     pdf.setTextColor(71, 85, 105);
     pdf.setFontSize(10);
     pdf.text("Examination datesheet", 20, 171);
@@ -335,89 +284,6 @@ export default function StudentsPage() {
     pdf.text("Please bring this slip to the examination hall.", 20, 269);
     pdf.save(`quizora-roll-slip-${student.rollNumber}.pdf`);
     showConfirmation(`Roll number slip downloaded for ${student.name}.`);
-  };
-
-  const downloadReportCard = async (student: SchoolStudent) => {
-    const studentClass = classes.find((classGroup) => classGroup.id === student.classId);
-    const pdf = new jsPDF({ unit: "mm", format: "a4" });
-    pdf.setFillColor(248, 250, 252);
-    pdf.rect(0, 0, 210, 297, "F");
-    pdf.setFillColor(7, 17, 31);
-    pdf.rect(0, 0, 210, 34, "F");
-    pdf.setTextColor(255, 255, 255);
-    pdf.setFontSize(18);
-    pdf.text("STUDENT REPORT CARD", 20, 17);
-    pdf.setFontSize(9);
-    pdf.setTextColor(165, 243, 252);
-    pdf.text("Academic performance summary", 20, 25);
-
-    if (student.photoUrl) {
-      try {
-        const photoResponse = await fetch(student.photoUrl);
-        if (photoResponse.ok) {
-          const photoBlob = await photoResponse.blob();
-          const photoDataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result));
-            reader.onerror = () => reject(new Error("Could not read student photo."));
-            reader.readAsDataURL(photoBlob);
-          });
-          pdf.addImage(photoDataUrl, "JPEG", 160, 42, 30, 30);
-        }
-      } catch {
-        // The report remains usable if the remote photo cannot be fetched.
-      }
-    }
-
-    pdf.setTextColor(15, 23, 42);
-    pdf.setFontSize(13);
-    pdf.text(student.name, 20, 52);
-    pdf.setFontSize(10);
-    pdf.setTextColor(71, 85, 105);
-    pdf.text(`Roll number: ${student.rollNumber}`, 20, 60);
-    pdf.text(`Class: ${studentClass ? `${studentClass.name} - Section ${studentClass.section}` : "—"}`, 20, 67);
-
-    pdf.setTextColor(7, 17, 31);
-    pdf.setFontSize(11);
-    pdf.text("Remarks", 20, 88);
-    pdf.setDrawColor(203, 213, 225);
-    pdf.setFillColor(255, 255, 255);
-    pdf.roundedRect(20, 93, 170, 25, 2, 2, "FD");
-    pdf.setTextColor(71, 85, 105);
-    pdf.setFontSize(9);
-    pdf.text("Satisfactory performance. Continue working consistently.", 26, 107);
-
-    pdf.setTextColor(7, 17, 31);
-    pdf.setFontSize(11);
-    pdf.text("Grading scheme", 20, 133);
-    const gradingRows = [
-      ["A+", "90 - 100%", "Outstanding"],
-      ["A", "80 - 89%", "Excellent"],
-      ["B", "70 - 79%", "Very good"],
-      ["C", "60 - 69%", "Good"],
-      ["D", "50 - 59%", "Satisfactory"],
-      ["F", "Below 50%", "Needs improvement"],
-    ];
-    const columnX = [20, 55, 105];
-    pdf.setFillColor(7, 17, 31);
-    pdf.rect(20, 139, 170, 8, "F");
-    pdf.setTextColor(255, 255, 255);
-    pdf.setFontSize(8);
-    ["Grade", "Percentage", "Description"].forEach((label, index) => pdf.text(label, columnX[index], 144));
-    gradingRows.forEach((row, index) => {
-      const y = 147 + index * 8;
-      if (index % 2 === 0) {
-        pdf.setFillColor(241, 245, 249);
-        pdf.rect(20, y, 170, 8, "F");
-      }
-      pdf.setTextColor(51, 65, 85);
-      row.forEach((value, valueIndex) => pdf.text(value, columnX[valueIndex], y + 5));
-    });
-    pdf.setTextColor(100, 116, 139);
-    pdf.setFontSize(8);
-    pdf.text("This report card is generated by Quizora.", 20, 205);
-    pdf.save(`quizora-report-card-${student.rollNumber}.pdf`);
-    showConfirmation(`Report card downloaded for ${student.name}.`);
   };
 
   return (
@@ -470,7 +336,6 @@ export default function StudentsPage() {
                       <td className="px-5 py-4">{studentClass ? `${studentClass.name} — ${studentClass.section}` : "Class unavailable"}</td>
                       <td className="whitespace-nowrap px-5 py-4">
                         <button className="mr-3 rounded-lg border border-cyan-300/30 bg-cyan-300/10 px-3 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/20 hover:text-white" onClick={() => downloadStudentSlip(student)} title="Generate roll slip with the class datesheet" type="button">Download slip</button>
-                        <button className="mr-3 rounded-lg border border-emerald-300/30 bg-emerald-300/10 px-3 py-2 text-sm font-semibold text-emerald-100 transition hover:bg-emerald-300/20 hover:text-white" onClick={() => downloadReportCard(student)} title="Generate one-page report card" type="button">Report card</button>
                         <button className="rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-slate-300 transition hover:border-white/20 hover:text-white" onClick={() => openEditStudentForm(student)} type="button">Manage</button>
                       </td>
                     </tr>
@@ -488,119 +353,213 @@ export default function StudentsPage() {
         </div>
       )}
 
-      {isFormOpen ? (
+      {formValues ? (
         <div
           aria-labelledby="student-form-title"
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
           role="dialog"
         >
-          <form
-            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-cyan-300/20 bg-[#0b1830] p-6 shadow-2xl shadow-black/40"
-            onSubmit={saveStudent}
+          <Formik<StudentFormValues>
+            initialValues={formValues}
+            validationSchema={studentSchema}
+            onSubmit={async (values, { setStatus, setSubmitting }) => {
+              const cleanName = values.name.trim();
+              const cleanEmail = values.email.trim();
+              const selectedClass = classes.find(
+                (classGroup) => classGroup.id === values.classId,
+              );
+
+              if (!selectedClass) {
+                setStatus("Choose a valid class for this student.");
+                setSubmitting(false);
+                return;
+              }
+
+              const existingStudent = students.find(
+                (student) => student.id === editingStudentId,
+              );
+              let generatedRollNumber: string;
+              try {
+                generatedRollNumber =
+                  existingStudent?.classId === values.classId
+                    ? existingStudent.rollNumber
+                    : nextRollNumber(selectedClass, students, editingStudentId);
+              } catch (generationError) {
+                setStatus(
+                  generationError instanceof Error
+                    ? generationError.message
+                    : "Could not generate a roll number.",
+                );
+                setSubmitting(false);
+                return;
+              }
+
+              const nextStudent: SchoolStudent = {
+                id: editingStudentId ?? `student-${crypto.randomUUID()}`,
+                name: cleanName,
+                email: cleanEmail,
+                rollNumber: generatedRollNumber,
+                classId: values.classId,
+                portalPassword:
+                  existingStudent?.portalPassword ?? values.portalPassword,
+              };
+
+              if (!editingStudentId) {
+                const accountResult = await saveStudentAccount({
+                  name: cleanName,
+                  email: cleanEmail,
+                  rollNumber: generatedRollNumber,
+                  classId: values.classId,
+                  password: nextStudent.portalPassword,
+                });
+                if (accountResult.error) {
+                  setStatus(accountResult.error);
+                  setSubmitting(false);
+                  return;
+                }
+              }
+
+              const nextStudents = editingStudentId
+                ? students.map((student) =>
+                    student.id === editingStudentId ? nextStudent : student,
+                  )
+                : [...students, nextStudent];
+
+              setStudents(nextStudents);
+              window.localStorage.setItem(
+                studentsStorageKey,
+                JSON.stringify(nextStudents),
+              );
+              setSubmitting(false);
+              setFormValues(null);
+            }}
           >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">Student setup</p>
-                <h2 className="mt-2 text-2xl font-semibold text-white" id="student-form-title">
-                  {editingStudentId ? "Manage student" : "Add new student"}
-                </h2>
-                <p className="mt-2 text-sm text-slate-400">
-                  Assigning a class automatically assigns all of its subjects.
-                </p>
-              </div>
-              <button
-                aria-label="Close student form"
-                className="rounded-lg px-2 text-2xl text-slate-400 hover:text-white"
-                onClick={closeForm}
-                type="button"
-              >
-                ×
-              </button>
-            </div>
+            {({ isSubmitting, status, values }) => {
+              const selectedClass = classes.find(
+                (classGroup) => classGroup.id === values.classId,
+              );
+              const existingStudent = students.find(
+                (student) => student.id === editingStudentId,
+              );
+              let rollPreview = "";
+              if (selectedClass) {
+                rollPreview =
+                  existingStudent?.classId === values.classId
+                    ? existingStudent.rollNumber
+                    : (() => {
+                        try {
+                          return nextRollNumber(
+                            selectedClass,
+                            students,
+                            editingStudentId,
+                          );
+                        } catch (error) {
+                          return error instanceof Error
+                            ? error.message
+                            : "Roll number unavailable.";
+                        }
+                      })();
+              }
 
-            <div className="mt-6 space-y-4">
-              <label className="block text-sm font-medium text-slate-200">
-                Student name
-                <input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60" onChange={(event) => setName(event.target.value)} placeholder="e.g. Sara Ahmed" value={name} />
-              </label>
-              <label className="block text-sm font-medium text-slate-200">
-                Email address
-                <input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60" onChange={(event) => setEmail(event.target.value)} placeholder="e.g. sara@example.com" type="email" value={email} />
-              </label>
-              <label className="block text-sm font-medium text-slate-200">
-                Class
-                <select className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" onChange={(event) => setClassId(event.target.value)} value={classId}>
-                  <option className="bg-slate-900" value="">Select a class</option>
-                  {classes.map((classGroup) => (
-                    <option className="bg-slate-900" key={classGroup.id} value={classGroup.id}>
-                      {classGroup.name} — Section {classGroup.section}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {selectedClass ? (
-                <div className="rounded-xl border border-cyan-300/15 bg-cyan-300/5 p-3 text-sm text-cyan-100">
-                  <p>Subjects automatically assigned: {selectedClass.subjects.join(", ")}</p>
-                  <p className="mt-1 text-xs text-cyan-200/70">
-                    Roll number will be generated automatically in sequence, starting with{" "}
-                    {nextRollNumber(selectedClass, students, editingStudentId)}.
-                  </p>
-                </div>
-              ) : null}
-              <div className="rounded-xl border border-white/10 bg-slate-950/25 p-3">
-                <label className="block text-sm font-medium text-slate-200">
-                  Student picture
-                  <input
-                    accept="image/jpeg,image/png,image/webp"
-                    className="mt-2 block w-full text-sm text-slate-400 file:mr-3 file:rounded-lg file:border-0 file:bg-cyan-300/15 file:px-3 file:py-2 file:font-semibold file:text-cyan-100 hover:file:bg-cyan-300/25"
-                    disabled={isUploadingPhoto}
-                    onChange={async (event) => {
-                      const file = event.target.files?.[0];
-                      if (!file) return;
-                      setError("");
-                      setIsUploadingPhoto(true);
-                      const formData = new FormData();
-                      formData.set("photo", file);
-                      const result = await uploadStudentPhotoAction(formData);
-                      setIsUploadingPhoto(false);
-                      if (result.error || !result.photoUrl) {
-                        setError(result.error ?? "Could not upload the student photo.");
-                        return;
-                      }
-                      setPhotoUrl(result.photoUrl);
-                    }}
-                    type="file"
-                  />
-                </label>
-                <p className="mt-1 text-xs text-slate-500">
-                  {isUploadingPhoto
-                    ? "Uploading picture..."
-                    : photoUrl
-                      ? "Picture uploaded. It will be printed on the report card."
-                      : "PNG, JPG, or WebP up to 5 MB."}
-                </p>
-                {photoUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img alt={`${name} preview`} className="mt-3 h-16 w-16 rounded-lg object-cover ring-1 ring-cyan-300/30" src={photoUrl} />
-                ) : null}
-              </div>
-              <label className="block text-sm font-medium text-slate-200">
-                Portal password
-                <input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 font-mono text-white outline-none focus:border-cyan-300/60" onChange={(event) => setPortalPassword(event.target.value)} value={portalPassword} />
-                <span className="mt-1 block text-xs text-slate-500">Give this password to the student with their roll number.</span>
-              </label>
-            </div>
+              return (
+                <Form
+                  className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-cyan-300/20 bg-[#0b1830] p-6 shadow-2xl shadow-black/40"
+                  noValidate
+                >
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">Student setup</p>
+                      <h2 className="mt-2 text-2xl font-semibold text-white" id="student-form-title">
+                        {editingStudentId ? "Manage student" : "Add new student"}
+                      </h2>
+                      <p className="mt-2 text-sm text-slate-400">
+                        Assigning a class automatically assigns all of its subjects.
+                      </p>
+                    </div>
+                    <button
+                      aria-label="Close student form"
+                      className="rounded-lg px-2 text-2xl text-slate-400 hover:text-white"
+                      onClick={closeForm}
+                      type="button"
+                    >
+                      ×
+                    </button>
+                  </div>
 
-            {error ? <p className="mt-4 rounded-lg border border-red-300/20 bg-red-400/10 px-3 py-2 text-sm text-red-200">{error}</p> : null}
+                  <div className="mt-6 space-y-4">
+                    <label className="block text-sm font-medium text-slate-200">
+                      Student name
+                      <Field
+                        className={fieldClass}
+                        name="name"
+                        placeholder="e.g. Sara Ahmed"
+                      />
+                      <ErrorMessage name="name">
+                        {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                      </ErrorMessage>
+                    </label>
+                    <label className="block text-sm font-medium text-slate-200">
+                      Email address
+                      <Field
+                        className={fieldClass}
+                        name="email"
+                        placeholder="e.g. sara@example.com"
+                        type="email"
+                      />
+                      <ErrorMessage name="email">
+                        {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                      </ErrorMessage>
+                    </label>
+                    <label className="block text-sm font-medium text-slate-200">
+                      Class
+                      <Field as="select" className={fieldClass} name="classId">
+                        <option className="bg-slate-900" value="">Select a class</option>
+                        {classes.map((classGroup) => (
+                          <option className="bg-slate-900" key={classGroup.id} value={classGroup.id}>
+                            {classGroup.name} — Section {classGroup.section}
+                          </option>
+                        ))}
+                      </Field>
+                      <ErrorMessage name="classId">
+                        {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                      </ErrorMessage>
+                    </label>
+                    {selectedClass ? (
+                      <div className="rounded-xl border border-cyan-300/15 bg-cyan-300/5 p-3 text-sm text-cyan-100">
+                        <p>Subjects automatically assigned: {selectedClass.subjects.join(", ")}</p>
+                        <p className="mt-1 text-xs text-cyan-200/70">
+                          Roll number will be generated automatically in sequence, starting with{" "}
+                          {rollPreview}.
+                        </p>
+                        <p className="mt-2 text-xs text-cyan-200/70">
+                          Login password is generated automatically and cannot be changed manually.
+                        </p>
+                        {!editingStudentId ? (
+                          <p className="mt-2 font-mono text-sm text-amber-200">
+                            Generated password: {values.portalPassword}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
 
-            <div className="mt-8 flex justify-end gap-3">
-              <button className="rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-300 hover:bg-white/5 hover:text-white" onClick={closeForm} type="button">Cancel</button>
-              <button className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200" type="submit">
-                {editingStudentId ? "Save changes" : "Create student"}
-              </button>
-            </div>
-          </form>
+                  {status ? (
+                    <p className="mt-4 rounded-lg border border-red-300/20 bg-red-400/10 px-3 py-2 text-sm text-red-200" role="alert">
+                      {status}
+                    </p>
+                  ) : null}
+
+                  <div className="mt-8 flex justify-end gap-3">
+                    <button className="rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-300 hover:bg-white/5 hover:text-white" onClick={closeForm} type="button">Cancel</button>
+                    <button className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200 disabled:opacity-60" disabled={isSubmitting} type="submit">
+                      {editingStudentId ? "Save changes" : "Create student"}
+                    </button>
+                  </div>
+                </Form>
+              );
+            }}
+          </Formik>
         </div>
       ) : null}
     </div>

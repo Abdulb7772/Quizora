@@ -110,6 +110,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
               name: demoAccount.name,
               role: demoAccount.role,
               schoolId: demoAccount.schoolId,
+              ...(demoAccount.role === "student" ? { rollNumber: "DEMO-001" } : {}),
             };
           }
         }
@@ -130,6 +131,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       if (user) {
         token.role = user.role;
         token.schoolId = user.schoolId;
+        token.rollNumber = user.rollNumber ?? null;
       }
       return token;
     },
@@ -143,6 +145,8 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           typeof token.schoolId === "string" || token.schoolId === null
             ? token.schoolId
             : null;
+        session.user.rollNumber =
+          typeof token.rollNumber === "string" ? token.rollNumber : null;
       }
       return session;
     },

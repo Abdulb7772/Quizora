@@ -102,6 +102,54 @@ export class AccountModel {
     return result.matchedCount === 1;
   }
 
+  async delete(id: string): Promise<boolean> {
+    const { ObjectId } = await import("mongodb");
+
+    if (!ObjectId.isValid(id)) {
+      return false;
+    }
+
+    const result = await this.database.collection<UserRecord>("users").deleteOne({
+      _id: new ObjectId(id),
+      role: { $ne: "super_admin" },
+    });
+
+    return result.deletedCount === 1;
+  }
+
+  async updateManagedAccount(
+    id: string,
+    account: {
+      name: string;
+      email: string;
+      role: Exclude<AccountRecord["role"], "super_admin">;
+      schoolId: string;
+      passwordHash?: string;
+    },
+  ): Promise<StoredAccount | null> {
+    const { ObjectId } = await import("mongodb");
+
+    if (!ObjectId.isValid(id)) {
+      return null;
+    }
+
+    const result = await this.database.collection<UserRecord>("users").findOneAndUpdate(
+      { _id: new ObjectId(id), role: { $ne: "super_admin" } },
+      {
+        $set: {
+          name: account.name,
+          email: account.email.toLowerCase(),
+          role: account.role,
+          schoolId: account.schoolId,
+          ...(account.passwordHash ? { passwordHash: account.passwordHash } : {}),
+        },
+      },
+      { returnDocument: "after", projection: { passwordHash: 0 } },
+    );
+
+    return result;
+  }
+
   async countBySchoolId(schoolId: string): Promise<number> {
     return this.database
       .collection<AccountRecord>("users")
@@ -151,6 +199,30 @@ export class AccountModel {
     const result = await this.database.collection<UserRecord>("users").updateOne(
       { _id: new ObjectId(id), role },
       { $set: { email: email.toLowerCase() } },
+    );
+
+    return result.matchedCount === 1;
+  }
+
+  async updateProfileForRole(
+    id: string,
+    profile: { name: string; email: string },
+    role: AccountRecord["role"],
+  ): Promise<boolean> {
+    const { ObjectId } = await import("mongodb");
+
+    if (!ObjectId.isValid(id)) {
+      return false;
+    }
+
+    const result = await this.database.collection<UserRecord>("users").updateOne(
+      { _id: new ObjectId(id), role },
+      {
+        $set: {
+          name: profile.name,
+          email: profile.email.toLowerCase(),
+        },
+      },
     );
 
     return result.matchedCount === 1;

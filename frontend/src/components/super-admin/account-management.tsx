@@ -3,6 +3,12 @@
 import { Field, Form, Formik } from "formik";
 import { useMemo, useState } from "react";
 import { showConfirmation, showError } from "@/lib/toast";
+import {
+  emailField,
+  nameField,
+  optionalPasswordField,
+  passwordField,
+} from "@/lib/validation";
 import * as Yup from "yup";
 
 export type ManagedAccount = {
@@ -28,12 +34,34 @@ type AccountValues = {
   schoolId: string;
 };
 
+type EditAccountValues = Omit<AccountValues, "password"> & {
+  password: string;
+};
+
 const schema = Yup.object({
-  name: Yup.string().trim().min(2, "Enter a full name").max(100).required("Name is required"),
-  email: Yup.string().trim().email("Enter a valid email").required("Email is required"),
-  password: Yup.string().min(8, "Use at least 8 characters").required("Password is required"),
-  role: Yup.mixed<AccountValues["role"]>().oneOf(["school_admin", "teacher", "student"]).required(),
-  schoolId: Yup.string().trim().required("Select a school"),
+  name: nameField,
+  email: emailField,
+  password: passwordField,
+  role: Yup.mixed<AccountValues["role"]>()
+    .oneOf(["school_admin", "teacher", "student"], "Choose a valid role.")
+    .required("Role is required."),
+  schoolId: Yup.string()
+    .trim()
+    .max(120, "School must be 120 characters or less.")
+    .required("Select a school."),
+});
+
+const editSchema = Yup.object({
+  name: nameField,
+  email: emailField,
+  password: optionalPasswordField,
+  role: Yup.mixed<EditAccountValues["role"]>()
+    .oneOf(["school_admin", "teacher", "student"], "Choose a valid role.")
+    .required("Role is required."),
+  schoolId: Yup.string()
+    .trim()
+    .max(120, "School must be 120 characters or less.")
+    .required("Select a school."),
 });
 
 const inputClass = "mt-2 h-11 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 text-sm leading-5 text-white outline-none transition placeholder:text-slate-500 focus:border-cyan-300/60 focus:ring-4 focus:ring-cyan-300/10";
@@ -52,6 +80,7 @@ export function AccountManagement({
 }) {
   const [accounts, setAccounts] = useState(initialAccounts);
   const [showForm, setShowForm] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<ManagedAccount | null>(null);
   const [query, setQuery] = useState("");
   const schools = useMemo(
     () =>
@@ -90,6 +119,32 @@ export function AccountManagement({
 
     setAccounts((current) => current.map((item) => item.id === account.id ? { ...item, isActive: nextStatus } : item));
     showConfirmation(nextStatus ? "Account unblocked" : "Account suspended");
+  }
+
+  async function deleteAccount(account: ManagedAccount) {
+    if (!window.confirm(`Delete ${account.name}'s account? This cannot be undone.`)) {
+      return;
+    }
+
+    const response = await fetch("/api/super-admin/accounts", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: account.id }),
+    });
+    const result = (await response.json()) as { error?: string };
+
+    if (!response.ok) {
+      showError(result.error ?? "Unable to delete account");
+      return;
+    }
+
+    setAccounts((current) => current.filter((item) => item.id !== account.id));
+    showConfirmation("Account deleted");
+  }
+
+  function openEditForm(account: ManagedAccount) {
+    setEditingAccount(account);
+    setShowForm(false);
   }
 
   return (
@@ -167,6 +222,84 @@ export function AccountManagement({
         </section>
       ) : null}
 
+      {editingAccount ? (
+        <section className="rounded-2xl border border-violet-300/20 bg-white/[0.07] p-5 shadow-xl shadow-slate-950/10 backdrop-blur-md sm:p-6">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="m-0 text-lg font-semibold leading-6 text-white">Edit user</h2>
+              <p className="m-0 mt-2 text-sm leading-6 text-slate-400">Update account details or set a new password. Leave the password blank to keep it unchanged.</p>
+            </div>
+            <button className="text-sm font-semibold text-slate-400 hover:text-white" onClick={() => setEditingAccount(null)} type="button">Cancel</button>
+          </div>
+          <Formik<EditAccountValues>
+            initialValues={{
+              name: editingAccount.name,
+              email: editingAccount.email,
+              password: "",
+              role: editingAccount.role,
+              schoolId: editingAccount.schoolId ?? "",
+            }}
+            validationSchema={editSchema}
+            onSubmit={async (values, { setSubmitting }) => {
+              const response = await fetch("/api/super-admin/accounts", {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: editingAccount.id, ...values }),
+              });
+              const result = (await response.json()) as { account?: ManagedAccount; error?: string };
+              setSubmitting(false);
+              if (!response.ok || !result.account) {
+                showError(result.error ?? "Unable to update account");
+                return;
+              }
+              setAccounts((current) => current.map((account) => account.id === result.account!.id ? result.account! : account).sort((a, b) => a.name.localeCompare(b.name)));
+              setEditingAccount(null);
+              showConfirmation("Account updated");
+            }}
+          >
+            {({ errors, touched, isSubmitting }) => (
+              <Form className="mt-6 grid gap-4 md:grid-cols-2">
+                {([
+                  ["name", "Full name", "text", "e.g. Ayesha Khan"],
+                  ["email", "Email address", "email", "name@school.com"],
+                  ["password", "New password (optional)", "password", "Leave blank to keep current password"],
+                ] as const).map(([name, label, type, placeholder]) => (
+                  <label className="block text-sm font-medium leading-5 text-slate-300" key={name}>
+                    {label}
+                    <Field className={inputClass} name={name} placeholder={placeholder} type={type} />
+                    {touched[name] && errors[name] ? <span className="mt-1 block text-xs leading-5 text-red-300">{errors[name]}</span> : null}
+                  </label>
+                ))}
+                <label className="block text-sm font-medium leading-5 text-slate-300">
+                  Role
+                  <Field as="select" className={inputClass} name="role">
+                    <option value="school_admin">School admin</option>
+                    <option value="teacher">Teacher</option>
+                    <option value="student">Student</option>
+                  </Field>
+                </label>
+                <label className="block text-sm font-medium leading-5 text-slate-300">
+                  School
+                  <Field as="select" className={inputClass} name="schoolId">
+                    <option value="">Select a school</option>
+                    {schools.map((school) => (
+                      <option key={school} value={school}>
+                        {schoolNames.get(school) ?? schoolLabel(school)}
+                      </option>
+                    ))}
+                  </Field>
+                  {touched.schoolId && errors.schoolId ? <span className="mt-1 block text-xs leading-5 text-red-300">{errors.schoolId}</span> : null}
+                </label>
+                <div className="flex justify-end gap-3 md:col-span-2">
+                  <button className="h-11 rounded-xl border border-white/15 px-5 text-sm font-semibold text-slate-200 hover:bg-white/10" onClick={() => setEditingAccount(null)} type="button">Cancel</button>
+                  <button className="h-11 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-400 px-5 text-sm font-semibold text-white disabled:opacity-50" disabled={isSubmitting} type="submit">{isSubmitting ? "Saving..." : "Save changes"}</button>
+                </div>
+              </Form>
+            )}
+          </Formik>
+        </section>
+      ) : null}
+
       <section className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.06] shadow-xl shadow-slate-950/10 backdrop-blur-md">
         <div className="flex flex-col justify-between gap-4 border-b border-white/10 p-5 sm:flex-row sm:items-center sm:p-6">
           <div>
@@ -178,18 +311,22 @@ export function AccountManagement({
         {filteredAccounts.length === 0 ? <p className="p-12 text-center text-sm leading-6 text-slate-400">No accounts match your search.</p> : (
           <div className="divide-y divide-white/10">
             {filteredAccounts.map((account) => (
-              <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6" key={account.id}>
+              <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between" key={account.id}>
                 <div className="min-w-0">
                   <p className="m-0 truncate text-sm font-semibold leading-5 text-white">{account.name}</p>
                   <p className="m-0 mt-1 truncate text-sm leading-5 text-slate-400">{account.email}</p>
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs leading-4">
-                    <span className="rounded-full bg-cyan-300/10 px-2.5 py-1 text-cyan-200">{schoolLabel(account.schoolId)}</span>
-                    <span className="rounded-full bg-violet-300/10 px-2.5 py-1 text-violet-200">{roleLabels[account.role]}</span>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs leading-4">
+                    <span className="rounded-full bg-cyan-300/10 px-2 py-0.5 text-cyan-200">{schoolLabel(account.schoolId)}</span>
+                    <span className="rounded-full bg-violet-300/10 px-2 py-0.5 text-violet-200">{roleLabels[account.role]}</span>
                     <span className={account.isActive ? "text-emerald-300" : "text-amber-300"}>{account.isActive ? "Active" : "Suspended"}</span>
-                    <span className={account.isVerified ? "rounded-full bg-emerald-300/10 px-2.5 py-1 text-emerald-200" : "rounded-full bg-slate-300/10 px-2.5 py-1 text-slate-300"}>{account.isVerified ? "Verified" : "Unverified"}</span>
+                    <span className={account.isVerified ? "rounded-full bg-emerald-300/10 px-2 py-0.5 text-emerald-200" : "rounded-full bg-slate-300/10 px-2 py-0.5 text-slate-300"}>{account.isVerified ? "Verified" : "Unverified"}</span>
                   </div>
                 </div>
-                <button className="h-10 shrink-0 rounded-xl border border-white/15 bg-white/5 px-4 text-sm font-semibold text-slate-200 transition hover:bg-white/10" onClick={() => void changeStatus(account)} type="button">{account.isActive ? "Suspend account" : "Unblock account"}</button>
+                <div className="flex shrink-0 flex-wrap gap-2">
+                  <button className="h-9 rounded-lg border border-violet-300/30 bg-violet-300/10 px-3 text-xs font-semibold text-violet-100 transition hover:bg-violet-300/20" onClick={() => openEditForm(account)} type="button">Edit</button>
+                  <button className="h-9 rounded-lg border border-white/15 bg-white/5 px-3 text-xs font-semibold text-slate-200 transition hover:bg-white/10" onClick={() => void changeStatus(account)} type="button">{account.isActive ? "Suspend" : "Unblock"}</button>
+                  <button className="h-9 rounded-lg border border-red-300/30 bg-red-300/10 px-3 text-xs font-semibold text-red-200 transition hover:bg-red-300/20" onClick={() => void deleteAccount(account)} type="button">Delete</button>
+                </div>
               </div>
             ))}
           </div>

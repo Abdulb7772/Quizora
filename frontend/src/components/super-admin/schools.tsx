@@ -1,7 +1,10 @@
 "use client";
 
+import { ErrorMessage, Field, Form, Formik } from "formik";
 import { useState } from "react";
 import { confirmAction, showConfirmation, showError } from "@/lib/toast";
+import { statusField, textField } from "@/lib/validation";
+import * as Yup from "yup";
 
 import {
   createSchool,
@@ -18,8 +21,8 @@ export type SchoolRow = {
   createdAtLabel: string;
 };
 
-function generateSchoolCode() {
-  return `school-${crypto.randomUUID().replace(/-/g, "").slice(0, 6)}`;
+function generateCodeSuffix() {
+  return crypto.randomUUID().replace(/-/g, "").slice(0, 6);
 }
 
 function schoolCodeFromName(name: string, suffix: string) {
@@ -33,6 +36,11 @@ function schoolCodeFromName(name: string, suffix: string) {
   return `${slug || "school"}-${suffix}`;
 }
 
+const schoolSchema = Yup.object({
+  name: textField("School name", 100, 2),
+  status: statusField,
+});
+
 const inputClass =
   "mt-2 box-border h-11 w-full rounded-xl border border-white/10 bg-slate-950/40 px-4 text-sm text-white outline-none transition placeholder:text-slate-500 focus:border-cyan-300/60 focus:ring-4 focus:ring-cyan-300/10";
 
@@ -41,6 +49,23 @@ const primaryButton =
 
 const secondaryButton =
   "inline-flex h-11 items-center justify-center rounded-xl border border-white/15 bg-white/5 px-5 text-sm font-semibold text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-60";
+
+function FieldError({ name }: { name: string }) {
+  return (
+    <ErrorMessage name={name}>
+      {(message) => (
+        <span className="mt-1 block text-xs text-rose-300" role="alert">
+          {message}
+        </span>
+      )}
+    </ErrorMessage>
+  );
+}
+
+type SchoolFormValues = {
+  name: string;
+  status: "active" | "inactive";
+};
 
 export function SchoolManager({
   schools,
@@ -52,8 +77,7 @@ export function SchoolManager({
   const [showAdd, setShowAdd] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [generatedCode, setGeneratedCode] = useState("");
-  const [schoolName, setSchoolName] = useState("");
+  const [codeSuffix, setCodeSuffix] = useState(generateCodeSuffix);
 
   const activeSchools = schools.filter(
     (school) => school.status === "active",
@@ -62,68 +86,6 @@ export function SchoolManager({
     (total, school) => total + school.accountCount,
     0,
   );
-
-  async function handleCreate(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-
-    setPending(true);
-
-    try {
-      const result = await createSchool({
-        name: String(data.get("name") ?? ""),
-        code: String(data.get("code") ?? ""),
-        status: String(data.get("status") ?? "active"),
-      });
-
-      if (result.error) {
-        showError(result.error);
-        return;
-      }
-
-      showConfirmation(
-        result.code
-          ? `School added. Code: ${result.code}`
-          : "School added",
-      );
-      form.reset();
-      setSchoolName("");
-      setGeneratedCode(generateSchoolCode());
-      setShowAdd(false);
-    } catch {
-      showError("Could not add the school. Try again.");
-    } finally {
-      setPending(false);
-    }
-  }
-
-  async function handleUpdate(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-
-    setPending(true);
-
-    try {
-      const result = await updateSchool({
-        id: String(data.get("id") ?? ""),
-        name: String(data.get("name") ?? ""),
-        status: String(data.get("status") ?? "active"),
-      });
-
-      if (result.error) {
-        showError(result.error);
-        return;
-      }
-
-      showConfirmation("School updated");
-      setEditingId(null);
-    } catch {
-      showError("Could not update the school. Try again.");
-    } finally {
-      setPending(false);
-    }
-  }
 
   function handleDelete(school: SchoolRow) {
     confirmAction({
@@ -177,7 +139,7 @@ export function SchoolManager({
             setShowAdd((value) => {
               const nextValue = !value;
               if (nextValue) {
-                setGeneratedCode(generateSchoolCode());
+                setCodeSuffix(generateCodeSuffix());
               }
               return nextValue;
             });
@@ -223,55 +185,80 @@ export function SchoolManager({
             This unique code is generated automatically and will be used to link
             accounts to the school.
           </p>
-          <form
-            className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_220px_180px_auto] xl:items-end"
-            onSubmit={handleCreate}
+          <Formik<SchoolFormValues>
+            initialValues={{ name: "", status: "active" }}
+            validationSchema={schoolSchema}
+            onSubmit={async (values, { setSubmitting }) => {
+              const code = schoolCodeFromName(values.name, codeSuffix);
+
+              try {
+                const result = await createSchool({ ...values, code });
+
+                if (result.error) {
+                  showError(result.error);
+                  return;
+                }
+
+                showConfirmation(
+                  result.code
+                    ? `School added. Code: ${result.code}`
+                    : "School added",
+                );
+                setCodeSuffix(generateCodeSuffix());
+                setShowAdd(false);
+              } catch {
+                showError("Could not add the school. Try again.");
+              } finally {
+                setSubmitting(false);
+              }
+            }}
           >
-            <label className="block text-sm font-medium text-slate-300">
-              School name
-              <input
-                className={inputClass}
-                maxLength={100}
-                minLength={2}
-                name="name"
-                onChange={(event) => {
-                  setSchoolName(event.target.value);
-                  const suffix = generatedCode.split("-").pop() ?? "school";
-                  setGeneratedCode(schoolCodeFromName(event.target.value, suffix));
-                }}
-                placeholder="Greenwood High School"
-                required
-                type="text"
-              />
-            </label>
-            <label className="block text-sm font-medium text-slate-300">
-              School code
-              <div className="mt-2 flex h-11 items-center rounded-xl border border-cyan-300/20 bg-cyan-300/10 px-4 text-sm font-semibold tracking-wider text-cyan-200">
-                {schoolCodeFromName(schoolName, generatedCode.split("-").pop() ?? "school")}
-              </div>
-              <input name="code" type="hidden" value={generatedCode} />
-            </label>
-            <label className="block text-sm font-medium text-slate-300">
-              Status
-              <select className={inputClass} defaultValue="active" name="status">
-                <option value="active">Active</option>
-                <option value="inactive">Inactive</option>
-              </select>
-            </label>
-            <div className="flex gap-2">
-              <button className={primaryButton} disabled={pending} type="submit">
-                {pending ? "Saving..." : "Add school"}
-              </button>
-              <button
-                className={secondaryButton}
-                disabled={pending}
-                onClick={() => setShowAdd(false)}
-                type="button"
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
+            {({ isSubmitting, values }) => (
+              <Form className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_220px_180px_auto] xl:items-end" noValidate>
+                <label className="block text-sm font-medium text-slate-300">
+                  School name
+                  <Field
+                    className={inputClass}
+                    name="name"
+                    placeholder="Greenwood High School"
+                    type="text"
+                  />
+                  <FieldError name="name" />
+                </label>
+                <label className="block text-sm font-medium text-slate-300">
+                  School code
+                  <div className="mt-2 flex h-11 items-center rounded-xl border border-cyan-300/20 bg-cyan-300/10 px-4 text-sm font-semibold tracking-wider text-cyan-200">
+                    {schoolCodeFromName(values.name, codeSuffix)}
+                  </div>
+                </label>
+                <label className="block text-sm font-medium text-slate-300">
+                  Status
+                  <Field as="select" className={inputClass} name="status">
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </Field>
+                  <FieldError name="status" />
+                </label>
+                <div className="flex gap-2">
+                  <button
+                    className={primaryButton}
+                    disabled={isSubmitting}
+                    type="submit"
+                  >
+                    {isSubmitting ? "Saving..." : "Add school"}
+                  </button>
+                  <button
+                    className={secondaryButton}
+                    disabled={isSubmitting}
+                    onClick={() => setShowAdd(false)}
+                    type="button"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </Form>
+            )}
+          </Formik>
         </section>
       ) : null}
 
@@ -292,7 +279,10 @@ export function SchoolManager({
             </p>
             <button
               className={`${primaryButton} mt-5`}
-              onClick={() => setShowAdd(true)}
+              onClick={() => {
+                setCodeSuffix(generateCodeSuffix());
+                setShowAdd(true);
+              }}
               type="button"
             >
               Add school
@@ -306,55 +296,82 @@ export function SchoolManager({
                 key={school.id}
               >
                 {editingId === school.id ? (
-                  <form className="space-y-4" onSubmit={handleUpdate}>
-                    <input name="id" type="hidden" value={school.id} />
-                    <label className="block text-sm font-medium text-slate-300">
-                      School name
-                      <input
-                        className={inputClass}
-                        defaultValue={school.name}
-                        maxLength={100}
-                        minLength={2}
-                        name="name"
-                        required
-                        type="text"
-                      />
-                    </label>
-                    <label className="block text-sm font-medium text-slate-300">
-                      Status
-                      <select
-                        className={inputClass}
-                        defaultValue={school.status}
-                        name="status"
-                      >
-                        <option value="active">Active</option>
-                        <option value="inactive">Inactive</option>
-                      </select>
-                    </label>
-                    <p className="text-xs text-slate-500">
-                      Code{" "}
-                      <span className="font-mono text-cyan-200/80">
-                        {school.code}
-                      </span>
-                    </p>
-                    <div className="flex gap-2">
-                      <button
-                        className={primaryButton}
-                        disabled={pending}
-                        type="submit"
-                      >
-                        {pending ? "Saving..." : "Save changes"}
-                      </button>
-                      <button
-                        className={secondaryButton}
-                        disabled={pending}
-                        onClick={() => setEditingId(null)}
-                        type="button"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </form>
+                  <Formik<SchoolFormValues>
+                    initialValues={{
+                      name: school.name,
+                      status: school.status,
+                    }}
+                    validationSchema={schoolSchema}
+                    onSubmit={async (values, { setSubmitting }) => {
+                      try {
+                        const result = await updateSchool({
+                          id: school.id,
+                          ...values,
+                        });
+
+                        if (result.error) {
+                          showError(result.error);
+                          return;
+                        }
+
+                        showConfirmation("School updated");
+                        setEditingId(null);
+                      } catch {
+                        showError("Could not update the school. Try again.");
+                      } finally {
+                        setSubmitting(false);
+                      }
+                    }}
+                  >
+                    {({ isSubmitting }) => (
+                      <Form className="space-y-4" noValidate>
+                        <label className="block text-sm font-medium text-slate-300">
+                          School name
+                          <Field
+                            className={inputClass}
+                            name="name"
+                            type="text"
+                          />
+                          <FieldError name="name" />
+                        </label>
+                        <label className="block text-sm font-medium text-slate-300">
+                          Status
+                          <Field
+                            as="select"
+                            className={inputClass}
+                            name="status"
+                          >
+                            <option value="active">Active</option>
+                            <option value="inactive">Inactive</option>
+                          </Field>
+                          <FieldError name="status" />
+                        </label>
+                        <p className="text-xs text-slate-500">
+                          Code{" "}
+                          <span className="font-mono text-cyan-200/80">
+                            {school.code}
+                          </span>
+                        </p>
+                        <div className="flex gap-2">
+                          <button
+                            className={primaryButton}
+                            disabled={isSubmitting}
+                            type="submit"
+                          >
+                            {isSubmitting ? "Saving..." : "Save changes"}
+                          </button>
+                          <button
+                            className={secondaryButton}
+                            disabled={isSubmitting}
+                            onClick={() => setEditingId(null)}
+                            type="button"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </Form>
+                    )}
+                  </Formik>
                 ) : (
                   <>
                     <div className="flex items-start justify-between gap-4">

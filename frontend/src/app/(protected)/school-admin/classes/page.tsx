@@ -1,6 +1,8 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { ErrorMessage, Field, FieldArray, Form, Formik } from "formik";
+import { useState } from "react";
+import * as Yup from "yup";
 
 import {
   classesStorageKey,
@@ -8,117 +10,64 @@ import {
   readStoredData,
   type SchoolClass,
 } from "@/lib/school-admin-data";
+import { textField } from "@/lib/validation";
+
+type ClassFormValues = {
+  name: string;
+  section: string;
+  subjects: string[];
+};
+
+const classSchema = Yup.object({
+  name: textField("Class name", 60),
+  section: textField("Section", 10),
+  subjects: Yup.array()
+    .of(
+      Yup.string()
+        .trim()
+        .min(1, "Subject cannot be empty.")
+        .max(60, "Subject must be 60 characters or less.")
+        .required("Subject is required."),
+    )
+    .min(1, "Add at least one subject.")
+    .test(
+      "unique",
+      "Each subject can only be added once.",
+      (subjects = []) => {
+        const normalized = subjects
+          .map((subject) => subject.trim().toLowerCase())
+          .filter(Boolean);
+        return new Set(normalized).size === normalized.length;
+      },
+    ),
+});
+
+const fieldClass =
+  "mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60";
 
 export default function ClassesPage() {
   const [classes, setClasses] = useState<SchoolClass[]>(() =>
     readStoredData(classesStorageKey, defaultClasses),
   );
-  const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingClassId, setEditingClassId] = useState<string | null>(null);
-  const [className, setClassName] = useState("");
-  const [section, setSection] = useState("");
-  const [subjects, setSubjects] = useState<string[]>([""]);
-  const [error, setError] = useState("");
+  const [formValues, setFormValues] = useState<ClassFormValues | null>(null);
 
   const openNewClassForm = () => {
     setEditingClassId(null);
-    setClassName("");
-    setSection("");
-    setSubjects([""]);
-    setError("");
-    setIsFormOpen(true);
+    setFormValues({ name: "", section: "", subjects: [""] });
   };
 
   const openEditClassForm = (classGroup: SchoolClass) => {
     setEditingClassId(classGroup.id);
-    setClassName(classGroup.name);
-    setSection(classGroup.section);
-    setSubjects(classGroup.subjects.length ? classGroup.subjects : [""]);
-    setError("");
-    setIsFormOpen(true);
-  };
-
-  const closeForm = () => {
-    setIsFormOpen(false);
-    setError("");
-  };
-
-  const updateSubject = (index: number, value: string) => {
-    setSubjects((currentSubjects) =>
-      currentSubjects.map((subject, subjectIndex) =>
-        subjectIndex === index ? value : subject,
-      ),
-    );
-  };
-
-  const addSubjectField = () => setSubjects((currentSubjects) => [...currentSubjects, ""]);
-
-  const removeSubjectField = (index: number) => {
-    setSubjects((currentSubjects) => {
-      const nextSubjects = currentSubjects.filter((_, subjectIndex) => subjectIndex !== index);
-      return nextSubjects.length ? nextSubjects : [""];
+    setFormValues({
+      name: classGroup.name,
+      section: classGroup.section,
+      subjects: classGroup.subjects.length ? classGroup.subjects : [""],
     });
   };
 
-  const saveClass = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const cleanName = className.trim();
-    const cleanSection = section.trim();
-    const cleanSubjects = subjects.map((subject) => subject.trim()).filter(Boolean);
-
-    if (!cleanName || !cleanSection) {
-      setError("Enter a class name and section.");
-      return;
-    }
-
-    if (!cleanSubjects.length) {
-      setError("Add at least one subject to this class.");
-      return;
-    }
-
-    const duplicateSubject = cleanSubjects.find(
-      (subject, index) =>
-        cleanSubjects.findIndex(
-          (candidate) => candidate.toLowerCase() === subject.toLowerCase(),
-        ) !== index,
-    );
-
-    if (duplicateSubject) {
-      setError("Each subject can only be added once.");
-      return;
-    }
-
-    const duplicateClass = classes.some(
-      (classGroup) =>
-        classGroup.id !== editingClassId &&
-        classGroup.name.toLowerCase() === cleanName.toLowerCase() &&
-        classGroup.section.toLowerCase() === cleanSection.toLowerCase(),
-    );
-
-    if (duplicateClass) {
-      setError("That class and section already exists.");
-      return;
-    }
-
-    const nextClass: SchoolClass = {
-      id: editingClassId ?? `class-${Date.now()}`,
-      name: cleanName,
-      section: cleanSection,
-      subjects: cleanSubjects,
-    };
-
-    const nextClasses = editingClassId
-      ? classes.map((classGroup) =>
-          classGroup.id === editingClassId ? nextClass : classGroup,
-        )
-      : [...classes, nextClass];
-    setClasses(
-      editingClassId
-        ? nextClasses
-        : nextClasses,
-    );
-    window.localStorage.setItem(classesStorageKey, JSON.stringify(nextClasses));
-    closeForm();
+  const closeForm = () => {
+    setFormValues(null);
   };
 
   const deleteClass = (classId: string) => {
@@ -213,116 +162,206 @@ export default function ClassesPage() {
         </div>
       )}
 
-      {isFormOpen ? (
+      {formValues ? (
         <div
           aria-labelledby="class-form-title"
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
           role="dialog"
         >
-          <form
-            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-cyan-300/20 bg-[#0b1830] p-6 shadow-2xl shadow-black/40"
-            onSubmit={saveClass}
+          <Formik<ClassFormValues>
+            initialValues={formValues}
+            validationSchema={classSchema}
+            onSubmit={(values, { setStatus, setSubmitting }) => {
+              const cleanName = values.name.trim();
+              const cleanSection = values.section.trim();
+              const cleanSubjects = values.subjects
+                .map((subject) => subject.trim())
+                .filter(Boolean);
+
+              const duplicateClass = classes.some(
+                (classGroup) =>
+                  classGroup.id !== editingClassId &&
+                  classGroup.name.toLowerCase() === cleanName.toLowerCase() &&
+                  classGroup.section.toLowerCase() === cleanSection.toLowerCase(),
+              );
+
+              if (duplicateClass) {
+                setStatus("That class and section already exists.");
+                setSubmitting(false);
+                return;
+              }
+
+              const nextClass: SchoolClass = {
+                id: editingClassId ?? `class-${Date.now()}`,
+                name: cleanName,
+                section: cleanSection,
+                subjects: cleanSubjects,
+              };
+
+              const nextClasses = editingClassId
+                ? classes.map((classGroup) =>
+                    classGroup.id === editingClassId ? nextClass : classGroup,
+                  )
+                : [...classes, nextClass];
+              setClasses(nextClasses);
+              window.localStorage.setItem(
+                classesStorageKey,
+                JSON.stringify(nextClasses),
+              );
+              setSubmitting(false);
+              setFormValues(null);
+            }}
           >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">
-                  Class setup
-                </p>
-                <h2 className="mt-2 text-2xl font-semibold text-white" id="class-form-title">
-                  {editingClassId ? "Manage class" : "Add new class"}
-                </h2>
-                <p className="mt-2 text-sm text-slate-400">
-                  Add the subjects students will study in this class.
-                </p>
-              </div>
-              <button
-                aria-label="Close class form"
-                className="rounded-lg px-2 text-2xl text-slate-400 hover:text-white"
-                onClick={closeForm}
-                type="button"
+            {({ isSubmitting, status, values, setFieldValue }) => (
+              <Form
+                className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-cyan-300/20 bg-[#0b1830] p-6 shadow-2xl shadow-black/40"
+                noValidate
               >
-                ×
-              </button>
-            </div>
-
-            <div className="mt-6 grid gap-4 sm:grid-cols-[1fr_9rem]">
-              <label className="text-sm font-medium text-slate-200">
-                Class name
-                <input
-                  className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60"
-                  onChange={(event) => setClassName(event.target.value)}
-                  placeholder="e.g. Class 8"
-                  value={className}
-                />
-              </label>
-              <label className="text-sm font-medium text-slate-200">
-                Section
-                <input
-                  className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60"
-                  onChange={(event) => setSection(event.target.value)}
-                  placeholder="e.g. A"
-                  value={section}
-                />
-              </label>
-            </div>
-
-            <div className="mt-6">
-              <div className="flex items-center justify-between gap-3">
-                <label className="text-sm font-medium text-slate-200">Subjects</label>
-                <button
-                  className="text-sm font-semibold text-cyan-200 hover:text-white"
-                  onClick={addSubjectField}
-                  type="button"
-                >
-                  + Add subject
-                </button>
-              </div>
-              <div className="mt-2 space-y-3">
-                {subjects.map((subject, index) => (
-                  <div className="flex gap-2" key={`subject-${index}`}>
-                    <input
-                      aria-label={`Subject ${index + 1}`}
-                      className="w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60"
-                      onChange={(event) => updateSubject(index, event.target.value)}
-                      placeholder="e.g. Mathematics"
-                      value={subject}
-                    />
-                    <button
-                      aria-label={`Remove subject ${index + 1}`}
-                      className="rounded-xl border border-white/10 px-3 text-slate-400 hover:border-red-300/30 hover:text-red-300"
-                      onClick={() => removeSubjectField(index)}
-                      type="button"
-                    >
-                      ×
-                    </button>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">
+                      Class setup
+                    </p>
+                    <h2 className="mt-2 text-2xl font-semibold text-white" id="class-form-title">
+                      {editingClassId ? "Manage class" : "Add new class"}
+                    </h2>
+                    <p className="mt-2 text-sm text-slate-400">
+                      Add the subjects students will study in this class.
+                    </p>
                   </div>
-                ))}
-              </div>
-            </div>
+                  <button
+                    aria-label="Close class form"
+                    className="rounded-lg px-2 text-2xl text-slate-400 hover:text-white"
+                    onClick={closeForm}
+                    type="button"
+                  >
+                    ×
+                  </button>
+                </div>
 
-            {error ? (
-              <p className="mt-4 rounded-lg border border-red-300/20 bg-red-400/10 px-3 py-2 text-sm text-red-200">
-                {error}
-              </p>
-            ) : null}
+                <div className="mt-6 grid gap-4 sm:grid-cols-[1fr_9rem]">
+                  <label className="text-sm font-medium text-slate-200">
+                    Class name
+                    <Field
+                      className={fieldClass}
+                      name="name"
+                      placeholder="e.g. Class 8"
+                    />
+                    <ErrorMessage name="name">
+                      {(message) => (
+                        <span className="mt-1 block text-xs text-rose-300" role="alert">
+                          {message}
+                        </span>
+                      )}
+                    </ErrorMessage>
+                  </label>
+                  <label className="text-sm font-medium text-slate-200">
+                    Section
+                    <Field
+                      className={fieldClass}
+                      name="section"
+                      placeholder="e.g. A"
+                    />
+                    <ErrorMessage name="section">
+                      {(message) => (
+                        <span className="mt-1 block text-xs text-rose-300" role="alert">
+                          {message}
+                        </span>
+                      )}
+                    </ErrorMessage>
+                  </label>
+                </div>
 
-            <div className="mt-8 flex justify-end gap-3">
-              <button
-                className="rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-300 hover:bg-white/5 hover:text-white"
-                onClick={closeForm}
-                type="button"
-              >
-                Cancel
-              </button>
-              <button
-                className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200"
-                type="submit"
-              >
-                {editingClassId ? "Save changes" : "Create class"}
-              </button>
-            </div>
-          </form>
+                <FieldArray name="subjects">
+                  {({ push, remove }) => (
+                    <div className="mt-6">
+                      <div className="flex items-center justify-between gap-3">
+                        <label className="text-sm font-medium text-slate-200">
+                          Subjects
+                        </label>
+                        <button
+                          className="text-sm font-semibold text-cyan-200 hover:text-white"
+                          onClick={() => push("")}
+                          type="button"
+                        >
+                          + Add subject
+                        </button>
+                      </div>
+                      <div className="mt-2 space-y-3">
+                        {values.subjects.map((_, index) => (
+                          <div className="flex gap-2" key={`subject-${index}`}>
+                            <div className="w-full">
+                              <Field
+                                aria-label={`Subject ${index + 1}`}
+                                className="w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60"
+                                name={`subjects.${index}`}
+                                placeholder="e.g. Mathematics"
+                              />
+                              <ErrorMessage name={`subjects.${index}`}>
+                                {(message) => (
+                                  <span
+                                    className="mt-1 block text-xs text-rose-300"
+                                    role="alert"
+                                  >
+                                    {message}
+                                  </span>
+                                )}
+                              </ErrorMessage>
+                            </div>
+                            <button
+                              aria-label={`Remove subject ${index + 1}`}
+                              className="rounded-xl border border-white/10 px-3 text-slate-400 hover:border-red-300/30 hover:text-red-300"
+                              onClick={() => {
+                                if (values.subjects.length === 1) {
+                                  setFieldValue("subjects.0", "");
+                                  return;
+                                }
+                                remove(index);
+                              }}
+                              type="button"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <ErrorMessage name="subjects">
+                        {(message) => (
+                          <span className="mt-2 block text-xs text-rose-300" role="alert">
+                            {message}
+                          </span>
+                        )}
+                      </ErrorMessage>
+                    </div>
+                  )}
+                </FieldArray>
+
+                {status ? (
+                  <p className="mt-4 rounded-lg border border-red-300/20 bg-red-400/10 px-3 py-2 text-sm text-red-200" role="alert">
+                    {status}
+                  </p>
+                ) : null}
+
+                <div className="mt-8 flex justify-end gap-3">
+                  <button
+                    className="rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-300 hover:bg-white/5 hover:text-white"
+                    onClick={closeForm}
+                    type="button"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200 disabled:opacity-60"
+                    disabled={isSubmitting}
+                    type="submit"
+                  >
+                    {editingClassId ? "Save changes" : "Create class"}
+                  </button>
+                </div>
+              </Form>
+            )}
+          </Formik>
         </div>
       ) : null}
     </div>

@@ -118,15 +118,7 @@ export class AuthService {
     }
 
     if (loginLocation) {
-      const label = await resolveLocationLabel(
-        loginLocation.latitude,
-        loginLocation.longitude,
-      );
-
-      await this.users.updateLatestLoginLocation(user._id, {
-        ...loginLocation,
-        label,
-      });
+      await this.users.updateLatestLoginLocation(user._id, loginLocation);
     }
 
     return {
@@ -150,11 +142,7 @@ export class AuthService {
     }
 
     if (loginLocation) {
-      const label = await resolveLocationLabel(
-        loginLocation.latitude,
-        loginLocation.longitude,
-      );
-      await this.users.updateLatestLoginLocation(user._id, { ...loginLocation, label });
+      await this.users.updateLatestLoginLocation(user._id, loginLocation);
     }
 
     return {
@@ -163,6 +151,7 @@ export class AuthService {
       email: user.email,
       role: user.role,
       schoolId: user.schoolId,
+      rollNumber: user.rollNumber ?? rollNumber.toUpperCase(),
     };
   }
 }

@@ -1,5 +1,4 @@
 import Image from "next/image";
-import Link from "next/link";
 
 import { LoginForm } from "@/components/super-admin/login-form";
 
@@ -282,12 +281,6 @@ export function LoginPage({ studentMode = false }: { studentMode?: boolean }) {
                 Your access and workspace are determined securely by your
                 account role.
               </p>
-              <Link
-                className="inline-flex h-11 w-full items-center justify-center rounded-xl border border-cyan-300/30 bg-cyan-300/10 px-4 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/20"
-                href="/signup"
-              >
-                Sign up
-              </Link>
             </div>
           </div>
         </section>

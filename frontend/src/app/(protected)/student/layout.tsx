@@ -17,7 +17,7 @@ export default async function StudentLayout({
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
+    <div className="relative min-h-screen overflow-hidden bg-[linear-gradient(145deg,#07111f_0%,#0b1830_52%,#071b25_100%)] text-slate-100">
       <StudentNav name={session.user.name ?? session.user.email ?? "Student"} />
       <main className="mx-auto max-w-6xl px-6 py-10">{children}</main>
     </div>

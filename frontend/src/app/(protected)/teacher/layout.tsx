@@ -17,9 +17,9 @@ export default async function TeacherLayout({
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
+    <div className="min-h-screen bg-[linear-gradient(145deg,#07111f_0%,#0b1830_52%,#071b25_100%)] text-slate-100">
       <TeacherNav name={session.user.name ?? session.user.email ?? "Teacher"} />
-      <main className="mx-auto max-w-7xl px-6 py-10">{children}</main>
+      <main className="mx-auto max-w-7xl px-6 py-10 md:ml-12">{children}</main>
     </div>
   );
 }

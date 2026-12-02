@@ -1,6 +1,8 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { ErrorMessage, Field, Form, Formik } from "formik";
+import { useEffect, useMemo, useState } from "react";
+import * as Yup from "yup";
 
 import {
   classesStorageKey,
@@ -14,6 +16,90 @@ import {
   type SchoolStudent,
   termsStorageKey,
 } from "@/lib/school-admin-data";
+import { textField } from "@/lib/validation";
+
+const fieldClass =
+  "mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60";
+
+const termSchema = Yup.object({
+  name: textField("Term name", 80, 2),
+  startDate: Yup.string().required("Start date is required."),
+  endDate: Yup.string()
+    .required("End date is required.")
+    .test(
+      "after-start",
+      "Term end date must be on or after the start date.",
+      function (value) {
+        const { startDate } = this.parent as { startDate: string };
+        return !value || !startDate || value >= startDate;
+      },
+    ),
+});
+
+const paperSchema = Yup.object({
+  classId: Yup.string()
+    .trim()
+    .max(80, "Class must be 80 characters or less.")
+    .required("Choose a class."),
+  subject: textField("Subject", 80),
+  date: Yup.string().required("Exam date is required."),
+  startTime: Yup.string(),
+  endTime: Yup.string().test(
+    "after-start",
+    "End time must be later than the start time.",
+    function (value) {
+      const { startTime } = this.parent as { startTime: string };
+      return !value || !startTime || value > startTime;
+    },
+  ),
+});
+
+function makeSeatingSchema(studentCount: number) {
+  return Yup.object({
+    roomCount: Yup.number()
+      .typeError("Enter the number of classrooms.")
+      .integer("Use a whole number of classrooms.")
+      .min(1, "At least one classroom is required.")
+      .max(100, "Use 100 classrooms or fewer.")
+      .required("Number of classrooms is required."),
+    roomCapacity: Yup.number()
+      .typeError("Enter the students per classroom.")
+      .integer("Use a whole number of seats.")
+      .min(2, "Each classroom needs at least 2 seats.")
+      .max(500, "Use 500 seats per classroom or fewer.")
+      .required("Students per classroom is required.")
+      .test(
+        "fits",
+        `Capacity must fit all ${studentCount} students.`,
+        function (value) {
+          const { roomCount } = this.parent as { roomCount: string };
+          if (!value || !roomCount) {
+            return false;
+          }
+          return Number(roomCount) * Number(value) >= studentCount;
+        },
+      ),
+  });
+}
+
+type TermFormValues = {
+  name: string;
+  startDate: string;
+  endDate: string;
+};
+
+type PaperFormValues = {
+  classId: string;
+  subject: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+};
+
+type SeatingFormValues = {
+  roomCount: string;
+  roomCapacity: string;
+};
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat("en", {
@@ -35,24 +121,17 @@ export default function DatesheetPage() {
   const [terms, setTerms] = useState<SchoolTerm[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [selectedTermId, setSelectedTermId] = useState("");
-  const [isTermFormOpen, setIsTermFormOpen] = useState(false);
-  const [termName, setTermName] = useState("");
-  const [termStartDate, setTermStartDate] = useState("");
-  const [termEndDate, setTermEndDate] = useState("");
+  const [termFormValues, setTermFormValues] = useState<TermFormValues | null>(
+    null,
+  );
   const [selectedClassId, setSelectedClassId] = useState("all");
-  const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [classId, setClassId] = useState("");
-  const [date, setDate] = useState("");
-  const [subject, setSubject] = useState("");
-  const [startTime, setStartTime] = useState("");
-  const [endTime, setEndTime] = useState("");
-  const [error, setError] = useState("");
+  const [paperFormValues, setPaperFormValues] =
+    useState<PaperFormValues | null>(null);
   const [seatingOpen, setSeatingOpen] = useState(false);
-  const [roomCount, setRoomCount] = useState("2");
-  const [roomCapacity, setRoomCapacity] = useState("20");
-  const [seatingPlan, setSeatingPlan] = useState<Array<SchoolStudent & { room: number; seat: number }>>([]);
-  const [seatingError, setSeatingError] = useState("");
+  const [seatingPlan, setSeatingPlan] = useState<
+    Array<SchoolStudent & { room: number; seat: number }>
+  >([]);
   const students = readStoredData<SchoolStudent[]>(studentsStorageKey, []);
 
   useEffect(() => {
@@ -91,40 +170,7 @@ export default function DatesheetPage() {
   );
 
   const openTermForm = () => {
-    setTermName("");
-    setTermStartDate("");
-    setTermEndDate("");
-    setError("");
-    setIsTermFormOpen(true);
-  };
-
-  const saveTerm = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const cleanName = termName.trim();
-    if (!cleanName || !termStartDate || !termEndDate) {
-      setError("Term name, start date, and end date are required.");
-      return;
-    }
-    if (termEndDate < termStartDate) {
-      setError("Term end date must be on or after the start date.");
-      return;
-    }
-    if (terms.some((term) => term.name.trim().toLowerCase() === cleanName.toLowerCase())) {
-      setError("A term with this name already exists.");
-      return;
-    }
-    const term: SchoolTerm = {
-      id: `term-${crypto.randomUUID()}`,
-      name: cleanName,
-      startDate: termStartDate,
-      endDate: termEndDate,
-      active: true,
-    };
-    persistTerms([...terms, term]);
-    setSelectedTermId(term.id);
-    setSelectedClassId("all");
-    setIsTermFormOpen(false);
-    setError("");
+    setTermFormValues({ name: "", startDate: "", endDate: "" });
   };
 
   const toggleTerm = (termId: string) => {
@@ -137,73 +183,29 @@ export default function DatesheetPage() {
 
   const openNew = (targetClassId = "") => {
     setEditingId(null);
-    setClassId(targetClassId);
-    setDate("");
-    setSubject("");
-    setStartTime("");
-    setEndTime("");
-    setError("");
-    setIsFormOpen(true);
+    setPaperFormValues({
+      classId: targetClassId,
+      subject: "",
+      date: "",
+      startTime: "",
+      endTime: "",
+    });
   };
 
   const openEdit = (entry: DatesheetEntry) => {
     setEditingId(entry.id);
-    setClassId(entry.classId);
-    setDate(entry.date);
-    setSubject(entry.subject);
-    setStartTime(entry.startTime);
-    setEndTime(entry.endTime);
-    setError("");
-    setIsFormOpen(true);
+    setPaperFormValues({
+      classId: entry.classId,
+      subject: entry.subject,
+      date: entry.date,
+      startTime: entry.startTime,
+      endTime: entry.endTime,
+    });
   };
 
-  const saveEntry = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const selectedClass = classes.find((item) => item.id === classId);
-    const cleanSubject = subject.trim();
+  const removeEntry = (id: string) =>
+    persist(entries.filter((entry) => entry.id !== id));
 
-    if (!selectedTermId) {
-      setError("Create and select a term before adding papers.");
-      return;
-    }
-    if (!selectedClass || !date || !cleanSubject) {
-      setError("Class, date, and subject are required.");
-      return;
-    }
-    if (startTime && endTime && endTime <= startTime) {
-      setError("End time must be later than the start time.");
-      return;
-    }
-    const duplicate = entries.some(
-      (entry) =>
-        entry.termId === selectedTermId &&
-        entry.classId === classId &&
-        entry.id !== editingId &&
-        entry.subject.trim().toLowerCase() === cleanSubject.toLowerCase(),
-    );
-    if (duplicate) {
-      setError("A subject can only appear once in a class datesheet.");
-      return;
-    }
-
-    const nextEntry: DatesheetEntry = {
-      id: editingId ?? `datesheet-${crypto.randomUUID()}`,
-      termId: selectedTermId,
-      classId,
-      date,
-      subject: cleanSubject,
-      startTime,
-      endTime,
-    };
-    persist(
-      editingId
-        ? entries.map((entry) => (entry.id === editingId ? nextEntry : entry))
-        : [...entries, nextEntry],
-    );
-    setIsFormOpen(false);
-  };
-
-  const removeEntry = (id: string) => persist(entries.filter((entry) => entry.id !== id));
   const downloadSeatingPlan = () => {
     if (!seatingPlan.length) return;
 
@@ -251,32 +253,7 @@ export default function DatesheetPage() {
     link.click();
     URL.revokeObjectURL(url);
   };
-  const createSeatingPlan = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const rooms = Number.parseInt(roomCount, 10);
-    const capacity = Number.parseInt(roomCapacity, 10);
-    if (rooms < 1 || capacity < 2 || students.length > rooms * capacity) {
-      setSeatingError(`Enter valid capacity for all ${students.length} students.`);
-      return;
-    }
-    const buckets = new Map<string, SchoolStudent[]>();
-    students.forEach((student) => buckets.set(student.classId, [...(buckets.get(student.classId) ?? []), student]));
-    const ordered: SchoolStudent[] = [];
-    while (buckets.size) {
-      for (const [classId, bucket] of buckets) {
-        const student = bucket.shift();
-        if (student) ordered.push(student);
-        if (!bucket.length) buckets.delete(classId);
-      }
-    }
-    setSeatingPlan(ordered.map((student, index) => ({
-      ...student,
-      room: Math.floor(index / capacity) + 1,
-      seat: (index % capacity) + 1,
-    })));
-    setSeatingError("");
-    setSeatingOpen(false);
-  };
+
   const className = (id: string) => {
     const item = classes.find((classGroup) => classGroup.id === id);
     return item ? `${item.name} — Section ${item.section}` : "Class unavailable";
@@ -296,12 +273,10 @@ export default function DatesheetPage() {
         </div>
         <div className="flex flex-wrap gap-3">
           <button className="rounded-xl border border-cyan-300/30 bg-cyan-300/10 px-4 py-3 text-sm font-semibold text-cyan-100 hover:bg-cyan-300/20" onClick={openTermForm} type="button">+ Create term</button>
-          <button className="rounded-xl border border-indigo-300/30 bg-indigo-300/10 px-4 py-3 text-sm font-semibold text-indigo-100 hover:bg-indigo-300/20 disabled:cursor-not-allowed disabled:opacity-40" disabled={!selectedTerm} onClick={() => { setSeatingError(""); setSeatingOpen(true); }} type="button">Create seating plan</button>
+          <button className="rounded-xl border border-indigo-300/30 bg-indigo-300/10 px-4 py-3 text-sm font-semibold text-indigo-100 hover:bg-indigo-300/20 disabled:cursor-not-allowed disabled:opacity-40" disabled={!selectedTerm} onClick={() => setSeatingOpen(true)} type="button">Create seating plan</button>
           <button className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200 disabled:cursor-not-allowed disabled:opacity-40" disabled={!selectedTerm} onClick={() => openNew()} type="button">+ Add paper</button>
         </div>
       </header>
-
-      {error ? <p className="rounded-xl border border-red-300/20 bg-red-400/10 px-4 py-3 text-sm text-red-200">{error}</p> : null}
 
       <section className="rounded-2xl border border-cyan-300/20 bg-cyan-300/5 p-5 shadow-xl shadow-slate-950/10 backdrop-blur-md">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -396,9 +371,232 @@ export default function DatesheetPage() {
         </div>
       </section> : null}
 
-      {isTermFormOpen ? <Modal title="Create term" onClose={() => setIsTermFormOpen(false)}><form className="space-y-5" onSubmit={saveTerm}><label className="block text-sm font-medium text-slate-200">Term name<input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" onChange={(event) => setTermName(event.target.value)} placeholder="e.g. First Term 2026" value={termName} /></label><div className="grid gap-4 sm:grid-cols-2"><label className="block text-sm font-medium text-slate-200">Start date<input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" onChange={(event) => setTermStartDate(event.target.value)} type="date" value={termStartDate} /></label><label className="block text-sm font-medium text-slate-200">End date<input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" onChange={(event) => setTermEndDate(event.target.value)} type="date" value={termEndDate} /></label></div><button className="w-full rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950" type="submit">Create term</button></form></Modal> : null}
-      {seatingOpen ? <Modal title="Create seating plan" onClose={() => setSeatingOpen(false)}><form className="space-y-5" onSubmit={createSeatingPlan}><label className="block text-sm font-medium text-slate-200">Number of classrooms<input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" min="1" onChange={(event) => setRoomCount(event.target.value)} type="number" value={roomCount} /></label><label className="block text-sm font-medium text-slate-200">Students per classroom<input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" min="2" onChange={(event) => setRoomCapacity(event.target.value)} type="number" value={roomCapacity} /></label><p className="text-sm text-slate-400">{students.length} students currently enrolled.</p>{seatingError ? <p className="rounded-lg bg-red-400/10 px-3 py-2 text-sm text-red-200">{seatingError}</p> : null}<button className="w-full rounded-xl bg-indigo-300 px-4 py-3 text-sm font-bold text-slate-950" type="submit">Generate plan</button></form></Modal> : null}
-      {isFormOpen ? <Modal title={editingId ? "Edit paper" : "Add paper"} onClose={() => setIsFormOpen(false)}><form className="space-y-5" onSubmit={saveEntry}><label className="block text-sm font-medium text-slate-200">Class<select className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" onChange={(event) => setClassId(event.target.value)} value={classId}><option className="bg-slate-900" value="">Select a class</option>{classes.map((item) => <option className="bg-slate-900" key={item.id} value={item.id}>{item.name} — Section {item.section}</option>)}</select></label><label className="block text-sm font-medium text-slate-200">Subject<input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" onChange={(event) => setSubject(event.target.value)} placeholder="e.g. Mathematics" value={subject} /></label><label className="block text-sm font-medium text-slate-200">Exam date<input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" onChange={(event) => setDate(event.target.value)} type="date" value={date} /></label><div className="grid gap-4 sm:grid-cols-2"><label className="block text-sm font-medium text-slate-200">Start time<input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" onChange={(event) => setStartTime(event.target.value)} type="time" value={startTime} /></label><label className="block text-sm font-medium text-slate-200">End time<input className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none focus:border-cyan-300/60" onChange={(event) => setEndTime(event.target.value)} type="time" value={endTime} /></label></div><button className="w-full rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950" type="submit">{editingId ? "Save changes" : "Add to datesheet"}</button></form></Modal> : null}
+      {termFormValues ? (
+        <Modal title="Create term" onClose={() => setTermFormValues(null)}>
+          <Formik<TermFormValues>
+            initialValues={termFormValues}
+            validationSchema={termSchema}
+            onSubmit={(values, { setStatus, setSubmitting }) => {
+              const cleanName = values.name.trim();
+
+              if (
+                terms.some(
+                  (term) =>
+                    term.name.trim().toLowerCase() === cleanName.toLowerCase(),
+                )
+              ) {
+                setStatus("A term with this name already exists.");
+                setSubmitting(false);
+                return;
+              }
+
+              const term: SchoolTerm = {
+                id: `term-${crypto.randomUUID()}`,
+                name: cleanName,
+                startDate: values.startDate,
+                endDate: values.endDate,
+                active: true,
+              };
+              persistTerms([...terms, term]);
+              setSelectedTermId(term.id);
+              setSelectedClassId("all");
+              setSubmitting(false);
+              setTermFormValues(null);
+            }}
+          >
+            {({ isSubmitting, status }) => (
+              <Form className="space-y-5" noValidate>
+                <label className="block text-sm font-medium text-slate-200">
+                  Term name
+                  <Field className={fieldClass} name="name" placeholder="e.g. First Term 2026" />
+                  <ErrorMessage name="name">
+                    {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                  </ErrorMessage>
+                </label>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="block text-sm font-medium text-slate-200">
+                    Start date
+                    <Field className={fieldClass} name="startDate" type="date" />
+                    <ErrorMessage name="startDate">
+                      {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                    </ErrorMessage>
+                  </label>
+                  <label className="block text-sm font-medium text-slate-200">
+                    End date
+                    <Field className={fieldClass} name="endDate" type="date" />
+                    <ErrorMessage name="endDate">
+                      {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                    </ErrorMessage>
+                  </label>
+                </div>
+                {status ? <p className="rounded-lg bg-red-400/10 px-3 py-2 text-sm text-red-200" role="alert">{status}</p> : null}
+                <button className="w-full rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950 disabled:opacity-60" disabled={isSubmitting} type="submit">Create term</button>
+              </Form>
+            )}
+          </Formik>
+        </Modal>
+      ) : null}
+
+      {seatingOpen ? (
+        <Modal title="Create seating plan" onClose={() => setSeatingOpen(false)}>
+          <Formik<SeatingFormValues>
+            initialValues={{ roomCount: "2", roomCapacity: "20" }}
+            validationSchema={makeSeatingSchema(students.length)}
+            onSubmit={(values, { setStatus, setSubmitting }) => {
+              if (!selectedTerm) {
+                setStatus("Select a term before creating a seating plan.");
+                setSubmitting(false);
+                return;
+              }
+
+              const capacity = Number.parseInt(values.roomCapacity, 10);
+              const buckets = new Map<string, SchoolStudent[]>();
+              students.forEach((student) =>
+                buckets.set(
+                  student.classId,
+                  [...(buckets.get(student.classId) ?? []), student],
+                ),
+              );
+              const ordered: SchoolStudent[] = [];
+              while (buckets.size) {
+                for (const [classId, bucket] of buckets) {
+                  const student = bucket.shift();
+                  if (student) ordered.push(student);
+                  if (!bucket.length) buckets.delete(classId);
+                }
+              }
+              setSeatingPlan(
+                ordered.map((student, index) => ({
+                  ...student,
+                  room: Math.floor(index / capacity) + 1,
+                  seat: (index % capacity) + 1,
+                })),
+              );
+              setSubmitting(false);
+              setSeatingOpen(false);
+            }}
+          >
+            {({ isSubmitting, status }) => (
+              <Form className="space-y-5" noValidate>
+                <label className="block text-sm font-medium text-slate-200">
+                  Number of classrooms
+                  <Field className={fieldClass} min="1" name="roomCount" type="number" />
+                  <ErrorMessage name="roomCount">
+                    {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                  </ErrorMessage>
+                </label>
+                <label className="block text-sm font-medium text-slate-200">
+                  Students per classroom
+                  <Field className={fieldClass} min="2" name="roomCapacity" type="number" />
+                  <ErrorMessage name="roomCapacity">
+                    {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                  </ErrorMessage>
+                </label>
+                <p className="text-sm text-slate-400">{students.length} students currently enrolled.</p>
+                {status ? <p className="rounded-lg bg-red-400/10 px-3 py-2 text-sm text-red-200" role="alert">{status}</p> : null}
+                <button className="w-full rounded-xl bg-indigo-300 px-4 py-3 text-sm font-bold text-slate-950 disabled:opacity-60" disabled={isSubmitting} type="submit">Generate plan</button>
+              </Form>
+            )}
+          </Formik>
+        </Modal>
+      ) : null}
+
+      {paperFormValues ? (
+        <Modal title={editingId ? "Edit paper" : "Add paper"} onClose={() => setPaperFormValues(null)}>
+          <Formik<PaperFormValues>
+            initialValues={paperFormValues}
+            validationSchema={paperSchema}
+            onSubmit={(values, { setStatus, setSubmitting }) => {
+              if (!selectedTermId) {
+                setStatus("Create and select a term before adding papers.");
+                setSubmitting(false);
+                return;
+              }
+
+              const duplicate = entries.some(
+                (entry) =>
+                  entry.termId === selectedTermId &&
+                  entry.classId === values.classId &&
+                  entry.id !== editingId &&
+                  entry.subject.trim().toLowerCase() ===
+                    values.subject.trim().toLowerCase(),
+              );
+
+              if (duplicate) {
+                setStatus("A subject can only appear once in a class datesheet.");
+                setSubmitting(false);
+                return;
+              }
+
+              const nextEntry: DatesheetEntry = {
+                id: editingId ?? `datesheet-${crypto.randomUUID()}`,
+                termId: selectedTermId,
+                classId: values.classId,
+                date: values.date,
+                subject: values.subject.trim(),
+                startTime: values.startTime,
+                endTime: values.endTime,
+              };
+              persist(
+                editingId
+                  ? entries.map((entry) =>
+                      entry.id === editingId ? nextEntry : entry,
+                    )
+                  : [...entries, nextEntry],
+              );
+              setSubmitting(false);
+              setPaperFormValues(null);
+            }}
+          >
+            {({ isSubmitting, status }) => (
+              <Form className="space-y-5" noValidate>
+                <label className="block text-sm font-medium text-slate-200">
+                  Class
+                  <Field as="select" className={fieldClass} name="classId">
+                    <option className="bg-slate-900" value="">Select a class</option>
+                    {classes.map((item) => <option className="bg-slate-900" key={item.id} value={item.id}>{item.name} — Section {item.section}</option>)}
+                  </Field>
+                  <ErrorMessage name="classId">
+                    {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                  </ErrorMessage>
+                </label>
+                <label className="block text-sm font-medium text-slate-200">
+                  Subject
+                  <Field className={fieldClass} name="subject" placeholder="e.g. Mathematics" />
+                  <ErrorMessage name="subject">
+                    {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                  </ErrorMessage>
+                </label>
+                <label className="block text-sm font-medium text-slate-200">
+                  Exam date
+                  <Field className={fieldClass} name="date" type="date" />
+                  <ErrorMessage name="date">
+                    {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                  </ErrorMessage>
+                </label>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="block text-sm font-medium text-slate-200">
+                    Start time
+                    <Field className={fieldClass} name="startTime" type="time" />
+                    <ErrorMessage name="startTime">
+                      {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                    </ErrorMessage>
+                  </label>
+                  <label className="block text-sm font-medium text-slate-200">
+                    End time
+                    <Field className={fieldClass} name="endTime" type="time" />
+                    <ErrorMessage name="endTime">
+                      {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                    </ErrorMessage>
+                  </label>
+                </div>
+                {status ? <p className="rounded-lg bg-red-400/10 px-3 py-2 text-sm text-red-200" role="alert">{status}</p> : null}
+                <button className="w-full rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950 disabled:opacity-60" disabled={isSubmitting} type="submit">{editingId ? "Save paper" : "Add paper"}</button>
+              </Form>
+            )}
+          </Formik>
+        </Modal>
+      ) : null}
     </div>
   );
 }

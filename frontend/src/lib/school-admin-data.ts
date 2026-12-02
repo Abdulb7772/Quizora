@@ -7,10 +7,12 @@ export type SchoolClass = {
 
 export type SchoolTeacher = {
   id: string;
+  accountId?: string;
   name: string;
   email: string;
   classId: string;
   subjects: string[];
+  portalPassword?: string;
 };
 
 export type SchoolStudent = {
@@ -20,7 +22,6 @@ export type SchoolStudent = {
   rollNumber: string;
   classId: string;
   portalPassword: string;
-  photoUrl?: string;
 };
 
 export type DatesheetEntry = {

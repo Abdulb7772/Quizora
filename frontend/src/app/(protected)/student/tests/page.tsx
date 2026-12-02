@@ -1,35 +1,491 @@
-import { EmptyState } from "@/components/school-admin/empty-state";
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useSession } from "next-auth/react";
+
+import {
+  readStoredData,
+  studentsStorageKey,
+  type SchoolStudent,
+} from "@/lib/school-admin-data";
+import {
+  studentAttemptsStorageKey,
+  teacherAssessmentsStorageKey,
+  teacherMcqsStorageKey,
+  type StudentAttempt,
+  type TeacherAssessment,
+  type TeacherMcq,
+} from "@/lib/teacher-data";
+import {
+  finishStudentAssessment,
+  loadStudentAssessmentData,
+  loadStudentRestartRequest,
+  startStudentAssessment,
+} from "../actions";
+
+type Mode = "practice" | "exam" | "taken";
+type StudentLocation = {
+  latitude: number;
+  longitude: number;
+  accuracy?: number;
+  capturedAt: string;
+};
+
+function requestStudentLocation(): Promise<StudentLocation | null> {
+  if (!navigator.geolocation) return Promise.resolve(null);
+
+  return new Promise((resolve) => {
+    try {
+      navigator.geolocation.getCurrentPosition(
+        ({ coords }) => resolve({
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          accuracy: coords.accuracy,
+          capturedAt: new Date().toISOString(),
+        }),
+        () => resolve(null),
+        { enableHighAccuracy: false, maximumAge: 30_000, timeout: 8_000 },
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+}
 
 export default function StudentTestsPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const modeParam = searchParams.get("mode");
+  const mode: Mode = modeParam === "exam" || modeParam === "taken" ? modeParam : "practice";
+  const requestedAssessmentId = searchParams.get("assessmentId");
+  const { data: session } = useSession();
+  const [student, setStudent] = useState<Pick<SchoolStudent, "name" | "rollNumber" | "classId"> | null>(null);
+  const [dataLoaded, setDataLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [assessments, setAssessments] = useState<TeacherAssessment[]>([]);
+  const [mcqs, setMcqs] = useState<TeacherMcq[]>([]);
+  const [attempts, setAttempts] = useState<StudentAttempt[]>([]);
+  const [activeAssessment, setActiveAssessment] = useState<TeacherAssessment | null>(null);
+  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [questionIndex, setQuestionIndex] = useState(0);
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const [mouseWarningSeconds, setMouseWarningSeconds] = useState<number | null>(null);
+  const [started, setStarted] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const mouseWarningRef = useRef(false);
+  const attemptEndingRef = useRef(false);
+  const restartHandledRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const students = readStoredData<SchoolStudent[]>(studentsStorageKey, []);
+      const currentStudent =
+        students.find(
+          (item) =>
+            item.rollNumber.toUpperCase() === session?.user.rollNumber?.toUpperCase(),
+        ) ??
+        students.find(
+          (item) =>
+            item.rollNumber.toUpperCase() === session?.user.name?.toUpperCase(),
+        ) ??
+        null;
+      const localAssessments = readStoredData<TeacherAssessment[]>(teacherAssessmentsStorageKey, []);
+      const localMcqs = readStoredData<TeacherMcq[]>(teacherMcqsStorageKey, []);
+      const localAttempts = readStoredData<StudentAttempt[]>(studentAttemptsStorageKey, []);
+      const result = await loadStudentAssessmentData();
+      if (cancelled) return;
+      if (result.error) {
+        setLoadError(result.error);
+        setStudent(null);
+        setAssessments([]);
+        setMcqs([]);
+        setAttempts([]);
+        setDataLoaded(true);
+        return;
+      }
+
+      setLoadError("");
+      setAttempts(localAttempts);
+      if (result.source === "local") {
+        setStudent(currentStudent);
+        setAssessments(localAssessments);
+        setMcqs(localMcqs);
+      } else {
+        setStudent(result.student);
+        setAssessments(result.assessments);
+        setMcqs(result.mcqs);
+      }
+      setDataLoaded(true);
+    };
+    void load().catch((error: unknown) => {
+      if (!cancelled) {
+        setLoadError(error instanceof Error ? error.message : "Could not load student assessments.");
+        setDataLoaded(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user.rollNumber, session?.user.email, session?.user.name]);
+
+  const submitAttempt = useCallback(async (
+    assessment: TeacherAssessment,
+    finalAnswers: Record<string, number>,
+    reason: StudentAttempt["reason"],
+    timeLeft = remainingSeconds,
+  ) => {
+    if (attemptEndingRef.current) return;
+    attemptEndingRef.current = true;
+    try {
+      const finishResult = await finishStudentAssessment({
+        assessmentId: assessment.id,
+        reason,
+        remainingSeconds: timeLeft,
+        answers: finalAnswers,
+        questionIndex,
+      });
+      if (finishResult.error) {
+        attemptEndingRef.current = false;
+        setLoadError(finishResult.error);
+        return;
+      }
+    } catch (error) {
+      attemptEndingRef.current = false;
+      setLoadError(error instanceof Error ? error.message : "Could not submit the assessment.");
+      return;
+    }
+
+    const assessmentMcqs = mcqs.filter((mcq) => mcq.assessmentId === assessment.id);
+    const correct = assessmentMcqs.reduce(
+      (total, mcq) => total + (finalAnswers[mcq.id] === mcq.correctOption ? 1 : 0),
+      0,
+    );
+    const percentage = assessmentMcqs.length
+      ? Math.round((correct / assessmentMcqs.length) * 100)
+      : 0;
+    const attempt: StudentAttempt = {
+      id: `attempt-${crypto.randomUUID()}`,
+      assessmentId: assessment.id,
+      studentRollNumber: student?.rollNumber ?? "DEMO-001",
+      answers: finalAnswers,
+      score: correct,
+      percentage,
+      submittedAt: new Date().toISOString(),
+      reason,
+    };
+    const nextAttempts = [
+      ...readStoredData<StudentAttempt[]>(studentAttemptsStorageKey, []).filter(
+        (item) => !(item.assessmentId === assessment.id && item.studentRollNumber === attempt.studentRollNumber),
+      ),
+      attempt,
+    ];
+    window.localStorage.setItem(studentAttemptsStorageKey, JSON.stringify(nextAttempts));
+    setAttempts(nextAttempts);
+    setActiveAssessment(null);
+    setStarted(false);
+    setAnswers({});
+    setQuestionIndex(0);
+    restartHandledRef.current = false;
+    router.replace("/student/tests?mode=taken");
+  }, [mcqs, questionIndex, remainingSeconds, router, student]);
+
+  useEffect(() => {
+    if (!started || !activeAssessment || remainingSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setRemainingSeconds((seconds) => {
+        if (seconds <= 1) {
+          window.clearInterval(timer);
+          void submitAttempt(activeAssessment, answers, "time-ended", 0);
+          return 0;
+        }
+        return seconds - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [started, activeAssessment, remainingSeconds, answers, submitAttempt]);
+
+  useEffect(() => {
+    if (!started || mode !== "exam") return;
+    const handleKeyDown = () => {
+      if (activeAssessment) void submitAttempt(activeAssessment, answers, "keyboard");
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [started, mode, activeAssessment, answers, submitAttempt]);
+
+  useEffect(() => {
+    if (!started || mode !== "exam") return;
+
+    let countdown: number | null = null;
+    const enterWarning = () => {
+      if (mouseWarningRef.current) return;
+      mouseWarningRef.current = true;
+      setMouseWarningSeconds(60);
+      countdown = window.setInterval(() => {
+        setMouseWarningSeconds((seconds) => {
+          if (seconds === null) return null;
+          if (seconds <= 1) {
+            if (countdown !== null) window.clearInterval(countdown);
+            if (activeAssessment) void submitAttempt(activeAssessment, answers, "mouse-left", remainingSeconds);
+            return 0;
+          }
+          return seconds - 1;
+        });
+      }, 1000);
+    };
+    const leaveWarning = () => enterWarning();
+    const returnToScreen = () => {
+      if (!mouseWarningRef.current) return;
+      mouseWarningRef.current = false;
+      if (countdown !== null) window.clearInterval(countdown);
+      setMouseWarningSeconds(null);
+    };
+
+    document.documentElement.addEventListener("mouseleave", leaveWarning);
+    document.documentElement.addEventListener("mouseenter", returnToScreen);
+    window.addEventListener("blur", leaveWarning);
+    window.addEventListener("focus", returnToScreen);
+    return () => {
+      document.documentElement.removeEventListener("mouseleave", leaveWarning);
+      document.documentElement.removeEventListener("mouseenter", returnToScreen);
+      window.removeEventListener("blur", leaveWarning);
+      window.removeEventListener("focus", returnToScreen);
+      if (countdown !== null) window.clearInterval(countdown);
+    };
+  }, [started, mode, activeAssessment, answers, remainingSeconds, submitAttempt]);
+
+  useEffect(() => {
+    if (mode !== "taken" || !dataLoaded) return;
+    let cancelled = false;
+    const checkForRestart = async () => {
+      if (restartHandledRef.current) return;
+      try {
+        const result = await loadStudentRestartRequest();
+        if (cancelled) return;
+        if (result.error) {
+          setLoadError(result.error);
+          return;
+        }
+        if (!result.attempt) return;
+        const assessment = assessments.find((item) => item.id === result.attempt?.assessmentId);
+        if (!assessment) {
+          setLoadError("A restarted assessment is no longer available for your class.");
+          return;
+        }
+        const questionCount = mcqs.filter((item) => item.assessmentId === assessment.id).length;
+
+        restartHandledRef.current = true;
+        attemptEndingRef.current = false;
+        setLoadError("");
+        setActiveAssessment(assessment);
+        setAnswers(result.attempt.answers);
+        setQuestionIndex(Math.min(result.attempt.questionIndex, Math.max(questionCount - 1, 0)));
+        setRemainingSeconds(result.attempt.remainingSeconds);
+        setStarted(true);
+        router.replace(`/student/tests?mode=exam&assessmentId=${encodeURIComponent(assessment.id)}`);
+      } catch (error) {
+        if (!cancelled) {
+          setLoadError(error instanceof Error ? error.message : "Could not check for a test restart.");
+        }
+      }
+    };
+
+    void checkForRestart();
+    const interval = window.setInterval(() => void checkForRestart(), 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [assessments, dataLoaded, mcqs, mode, router]);
+
+  const visibleAssessments = assessments.filter(
+    (assessment) =>
+      assessment.active &&
+      (!student || assessment.classId === student.classId) &&
+      (mode !== "practice" || assessment.kind === "test"),
+  );
+  const requestedAssessment = visibleAssessments.find(
+    (assessment) => assessment.id === requestedAssessmentId,
+  );
+  const requestedMcqs = requestedAssessment
+    ? mcqs.filter((mcq) => mcq.assessmentId === requestedAssessment.id)
+    : [];
+  const takenAttempts = attempts.filter(
+    (attempt) => attempt.studentRollNumber === (student?.rollNumber ?? ""),
+  );
+  const currentMcqs = activeAssessment
+    ? mcqs.filter((mcq) => mcq.assessmentId === activeAssessment.id)
+    : [];
+  const currentMcq = currentMcqs[questionIndex];
+
+  if (!dataLoaded) {
+    return (
+      <div className="mx-auto max-w-3xl rounded-2xl border border-white/10 bg-white/[0.05] p-10 text-center text-sm text-slate-400">
+        Loading assessments...
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return <p className="text-sm font-semibold text-red-400" role="alert">{loadError}</p>;
+  }
+
+  const startAssessment = async (assessment: TeacherAssessment) => {
+    setStarting(true);
+    setLoadError("");
+    try {
+      const location = await requestStudentLocation();
+      const result = await startStudentAssessment({ assessmentId: assessment.id, location });
+      if (result.error) {
+        setLoadError(result.error);
+        return;
+      }
+      attemptEndingRef.current = false;
+      restartHandledRef.current = false;
+      setActiveAssessment(assessment);
+      setAnswers(result.answers);
+      setQuestionIndex(Math.min(result.questionIndex, Math.max(currentMcqs.length - 1, 0)));
+      setRemainingSeconds(result.remainingSeconds ?? (assessment.durationMinutes ?? 45) * 60);
+      setStarted(true);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Could not start the assessment.");
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  if (activeAssessment && started) {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <div className="fixed right-6 top-24 z-40 rounded-xl border border-cyan-300/30 bg-slate-950/95 px-4 py-3 shadow-2xl">
+          <p className="text-xs uppercase tracking-wider text-slate-400">Time left</p>
+          <p className="mt-1 font-mono text-2xl font-bold text-cyan-200">
+            {Math.floor(remainingSeconds / 60).toString().padStart(2, "0")}:{(remainingSeconds % 60).toString().padStart(2, "0")}
+          </p>
+        </div>
+        {mouseWarningSeconds !== null ? (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4" role="alert">
+            <div className="w-full max-w-md rounded-2xl border border-rose-300/40 bg-[#190e20] p-6 text-center shadow-2xl">
+              <p className="text-lg font-bold text-rose-200">Mouse not in screen</p>
+              <p className="mt-2 text-sm text-slate-300">Return to the exam window within {mouseWarningSeconds} seconds or the test will be submitted automatically.</p>
+            </div>
+          </div>
+        ) : null}
+        {currentMcq ? (
+          <article className="rounded-2xl border border-white/10 bg-white/[0.05] p-6 shadow-xl">
+            <div className="flex items-center justify-between gap-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-cyan-300">{activeAssessment.title}</p>
+              <p className="text-sm text-slate-400">{questionIndex + 1} / {currentMcqs.length}</p>
+            </div>
+            <h1 className="mt-5 text-xl font-semibold text-white">{currentMcq.question}</h1>
+            <div className="mt-6 space-y-3">
+              {currentMcq.options.map((option, index) => (
+                <button
+                  className={`w-full rounded-xl border px-4 py-3 text-left text-sm transition ${answers[currentMcq.id] === index ? "border-cyan-300 bg-cyan-300/15 text-white" : "border-white/10 bg-slate-950/30 text-slate-300 hover:border-cyan-300/40"}`}
+                  key={`${currentMcq.id}-${index}`}
+                  onClick={() => setAnswers((current) => ({ ...current, [currentMcq.id]: index }))}
+                  type="button"
+                >
+                  <span className="mr-3 font-bold text-cyan-300">{String.fromCharCode(65 + index)}</span>{option}
+                </button>
+              ))}
+            </div>
+            <div className="mt-6 flex justify-between gap-3">
+              <button className="rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-300 disabled:opacity-40" disabled={questionIndex === 0} onClick={() => setQuestionIndex((index) => index - 1)} type="button">Previous</button>
+              {questionIndex < currentMcqs.length - 1 ? (
+                <button className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-semibold text-slate-950" onClick={() => setQuestionIndex((index) => index + 1)} type="button">Next</button>
+              ) : (
+                <button className="rounded-xl bg-emerald-300 px-4 py-3 text-sm font-semibold text-slate-950" onClick={() => submitAttempt(activeAssessment, answers, "completed")} type="button">Submit test</button>
+              )}
+            </div>
+          </article>
+        ) : (
+          <div className="rounded-2xl border border-dashed border-white/15 p-10 text-center"><p className="text-white">This assessment has no MCQs.</p></div>
+        )}
+      </div>
+    );
+  }
+
+  if (mode === "taken") {
+    return (
+      <div>
+        <p className="text-sm font-semibold uppercase tracking-wider text-indigo-300">History</p>
+        <h1 className="mt-2 text-3xl font-semibold text-white">Already taken tests</h1>
+        <div className="mt-8 grid gap-5 md:grid-cols-2">
+          {takenAttempts.map((attempt) => {
+            const assessment = assessments.find((item) => item.id === attempt.assessmentId);
+            return <article className="rounded-2xl border border-white/10 bg-white/[0.05] p-5" key={attempt.id}><p className="text-xs uppercase tracking-wider text-indigo-300">{attempt.reason}</p><h2 className="mt-2 text-lg font-semibold text-white">{assessment?.title ?? "Test"}</h2><p className="mt-3 text-3xl font-bold text-cyan-200">{attempt.percentage}%</p><p className="mt-1 text-sm text-slate-400">{attempt.score} correct answers</p></article>;
+          })}
+          {!takenAttempts.length ? <div className="rounded-2xl border border-dashed border-white/15 p-12 text-center md:col-span-2"><p className="font-semibold text-white">No taken tests</p><p className="mt-2 text-sm text-slate-400">Submitted attempts will appear here.</p></div> : null}
+        </div>
+      </div>
+    );
+  }
+
+  if (requestedAssessmentId) {
+    if (!requestedAssessment) {
+      return (
+        <div className="mx-auto max-w-3xl rounded-2xl border border-dashed border-white/15 p-10 text-center">
+          <h1 className="text-xl font-semibold text-white">Assessment unavailable</h1>
+          <p className="mt-2 text-sm text-slate-400">This test or paper is no longer active or is not assigned to your class.</p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="mx-auto max-w-3xl">
+        <article className="rounded-2xl border border-emerald-300/20 bg-white/[0.05] p-8 text-center shadow-xl">
+          <p className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+            Active {requestedAssessment.kind}
+          </p>
+          <h1 className="mt-3 text-3xl font-semibold text-white">{requestedAssessment.title}</h1>
+          <p className="mt-3 text-slate-400">
+            {requestedAssessment.subject} · {requestedMcqs.length} MCQs · {requestedAssessment.durationMinutes ?? 45} minutes
+          </p>
+          {requestedMcqs.length ? (
+            <>
+              <p className="mt-6 text-sm text-slate-300">When you are ready, start the assessment. Questions will appear one at a time.</p>
+              <p className="mt-3 text-xs text-slate-400">
+                Your browser may ask to share your location with your teacher. If you deny access, you can still take the assessment.
+              </p>
+              <button
+                className="mt-6 rounded-xl bg-emerald-300 px-6 py-3 text-sm font-semibold text-slate-950 transition hover:bg-emerald-200 disabled:cursor-wait disabled:opacity-60"
+                disabled={starting}
+                onClick={() => void startAssessment(requestedAssessment)}
+                type="button"
+              >
+                {starting ? "Checking location and starting..." : `Start ${requestedAssessment.kind}`}
+              </button>
+            </>
+          ) : (
+            <p className="mt-6 text-sm text-amber-200">This assessment does not have any questions yet.</p>
+          )}
+        </article>
+      </div>
+    );
+  }
+
   return (
     <div>
-      <p className="text-sm font-semibold uppercase tracking-wider text-blue-600">
-        Examinations
-      </p>
-      <h1 className="mt-2 text-3xl font-semibold text-slate-950">My tests</h1>
-      <p className="mt-2 text-slate-600">
-        Tests published and assigned to you by your school.
-      </p>
-      <div className="mt-8 grid gap-5 md:grid-cols-3">
-        {[
-          ["Available", "0", "Tests you can start"],
-          ["In progress", "0", "Attempts awaiting submission"],
-          ["Completed", "0", "Submitted attempts"],
-        ].map(([label, value, description]) => (
-          <article
-            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
-            key={label}
-          >
-            <p className="text-sm text-slate-500">{label}</p>
-            <p className="mt-3 text-3xl font-semibold text-slate-950">{value}</p>
-            <p className="mt-2 text-xs text-slate-500">{description}</p>
-          </article>
-        ))}
+      <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">{mode === "exam" ? "Monitored exam" : "Practice test"}</p>
+      <h1 className="mt-2 text-3xl font-semibold text-white">{mode === "exam" ? "Active exams" : "Practice tests"}</h1>
+      <p className="mt-2 text-slate-400">{mode === "exam" ? "The timer begins only after you select Start." : "Choose an active assessment to begin practice."}</p>
+      <div className="mt-8 grid gap-5 md:grid-cols-2">
+        {visibleAssessments.map((assessment) => {
+          const assessmentMcqs = mcqs.filter((mcq) => mcq.assessmentId === assessment.id);
+          return (
+            <article className="rounded-2xl border border-white/10 bg-white/[0.05] p-5" key={assessment.id}>
+              <p className="text-xs font-semibold uppercase tracking-wider text-cyan-300">{assessment.kind}</p>
+              <h2 className="mt-2 text-xl font-semibold text-white">{assessment.title}</h2>
+              <p className="mt-2 text-sm text-slate-400">{assessment.subject} · {assessmentMcqs.length} MCQs · {assessment.durationMinutes ?? 45} minutes</p>
+              <button className="mt-5 w-full rounded-xl bg-cyan-300 px-4 py-3 text-sm font-semibold text-slate-950" onClick={() => startAssessment(assessment)} type="button">Start {mode === "exam" ? "exam" : "practice"}</button>
+            </article>
+          );
+        })}
+        {!visibleAssessments.length ? <div className="rounded-2xl border border-dashed border-white/15 p-12 text-center md:col-span-2"><p className="font-semibold text-white">No active assessments</p><p className="mt-2 text-sm text-slate-400">Your school or teacher has not activated one for your class yet.</p></div> : null}
       </div>
-      <EmptyState
-        description="Assigned tests will be listed here once your school publishes an examination."
-        title="No tests available"
-      />
     </div>
   );
 }
