@@ -21,7 +21,8 @@ export type SchoolStudent = {
   email: string;
   rollNumber: string;
   classId: string;
-  portalPassword: string;
+  portalPassword?: string;
+  profileImageUrl?: string | null;
 };
 
 export type DatesheetEntry = {

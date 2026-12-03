@@ -7,16 +7,14 @@ import * as Yup from "yup";
 
 import {
   getSchoolRollSlipDetails,
+  loadSchoolAdminStudents,
   saveStudentAccount,
+  uploadStudentPhoto,
 } from "@/app/(protected)/school-admin/students/actions";
+import { loadSchoolAdminRecords } from "@/app/(protected)/school-admin/data-actions";
 import { showConfirmation, showError } from "@/lib/toast";
 import {
-  classesStorageKey,
-  defaultClasses,
-  readStoredData,
-  datesheetsStorageKey,
   generateStudentPassword,
-  studentsStorageKey,
   type SchoolClass,
   type SchoolStudent,
   type DatesheetEntry,
@@ -26,21 +24,33 @@ import { emailField, loginPasswordField, nameField } from "@/lib/validation";
 const fieldClass =
   "mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60";
 
-const studentSchema = Yup.object({
-  name: nameField,
-  email: emailField,
-  classId: Yup.string()
-    .trim()
-    .max(80, "Class must be 80 characters or less.")
-    .required("Choose a class."),
-  portalPassword: loginPasswordField,
-});
+function makeStudentSchema(editing: boolean) {
+  return Yup.object({
+    name: nameField,
+    email: emailField,
+    classId: Yup.string()
+      .trim()
+      .max(80, "Class must be 80 characters or less.")
+      .required("Choose a class."),
+    portalPassword: editing
+      ? Yup.string()
+          .max(128, "Password must be 128 characters or less.")
+          .test(
+            "optional-password",
+            "A new password must be at least 8 characters.",
+            (value) => !value || value.length >= 8,
+          )
+      : loginPasswordField,
+    profileImageUrl: Yup.string().optional(),
+  });
+}
 
 type StudentFormValues = {
   name: string;
   email: string;
   classId: string;
   portalPassword: string;
+  profileImageUrl: string;
 };
 
 function classNumber(className: string) {
@@ -84,23 +94,37 @@ function nextRollNumber(
 
 export default function StudentsPage() {
   const [students, setStudents] = useState<SchoolStudent[]>([]);
-  const [classes, setClasses] = useState<SchoolClass[]>(defaultClasses);
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<StudentFormValues | null>(null);
   const [selectedClassId, setSelectedClassId] = useState("all");
 
   useEffect(() => {
-    const storedStudents = readStoredData<SchoolStudent[]>(studentsStorageKey, []).map(
-      (student) => ({
-        ...student,
-        portalPassword: student.portalPassword ?? generateStudentPassword(),
-      }),
-    );
-    // Load browser-only data after the deterministic first render.
-    queueMicrotask(() => {
-      setStudents(storedStudents);
-      setClasses(readStoredData(classesStorageKey, defaultClasses));
+    void Promise.all([
+      loadSchoolAdminStudents(),
+      loadSchoolAdminRecords({ entity: "classes" }),
+    ]).then(([studentResult, classResult]) => {
+      if (studentResult.error) showError(studentResult.error);
+      else {
+        setStudents(studentResult.students.map((student) => ({
+          ...student,
+          portalPassword: "",
+        })));
+      }
+      if (classResult.error) showError(classResult.error);
+      else {
+        setClasses(classResult.records.map((record) => ({
+          id: String(record.id),
+          name: String(record.name ?? ""),
+          section: String(record.section ?? ""),
+          subjects: Array.isArray(record.subjects) ? record.subjects.map(String) : [],
+        })));
+      }
+      setHydrated(true);
+    }).catch((error: unknown) => {
+      console.error("School student data could not be loaded:", error);
+      showError("School student data could not be loaded.");
       setHydrated(true);
     });
   }, []);
@@ -112,6 +136,7 @@ export default function StudentsPage() {
       email: "",
       classId: "",
       portalPassword: generateStudentPassword(),
+      profileImageUrl: "",
     });
   };
 
@@ -121,7 +146,8 @@ export default function StudentsPage() {
       name: student.name,
       email: student.email,
       classId: student.classId,
-      portalPassword: student.portalPassword,
+      portalPassword: student.portalPassword ?? "",
+      profileImageUrl: student.profileImageUrl ?? "",
     });
   };
 
@@ -176,7 +202,7 @@ export default function StudentsPage() {
       }
       const studentClass = classes.find((classGroup) => classGroup.id === student.classId);
       x = 16;
-      [student.name, student.rollNumber, student.portalPassword, studentClass ? `${studentClass.name} - ${studentClass.section}` : "Unknown"].forEach((value, valueIndex) => {
+      [student.name, student.rollNumber, student.portalPassword || "Reset password to reveal", studentClass ? `${studentClass.name} - ${studentClass.section}` : "Unknown"].forEach((value, valueIndex) => {
         pdf.text(value, x, y);
         x += widths[valueIndex];
       });
@@ -186,7 +212,7 @@ export default function StudentsPage() {
   };
 
   const downloadStudentSlip = async (student: SchoolStudent) => {
-    const schoolResult = await getSchoolRollSlipDetails();
+    const schoolResult = await getSchoolRollSlipDetails(student.id);
     if (schoolResult.error || !schoolResult.school) {
       showError(schoolResult.error ?? "Could not load school details.");
       return;
@@ -194,7 +220,21 @@ export default function StudentsPage() {
 
     const school = schoolResult.school;
     const studentClass = classes.find((classGroup) => classGroup.id === student.classId);
-    const datesheet = readStoredData<DatesheetEntry[]>(datesheetsStorageKey, [])
+    const datesheetResult = await loadSchoolAdminRecords({ entity: "datesheets" });
+    if (datesheetResult.error) {
+      showError(datesheetResult.error);
+      return;
+    }
+    const datesheet = datesheetResult.records
+      .map<DatesheetEntry>((record) => ({
+        id: String(record.id),
+        termId: String(record.termId ?? ""),
+        classId: String(record.classId ?? ""),
+        date: String(record.date ?? ""),
+        subject: String(record.subject ?? ""),
+        startTime: String(record.startTime ?? ""),
+        endTime: String(record.endTime ?? ""),
+      }))
       .filter((entry) => entry.classId === student.classId)
       .sort((first, second) => first.date.localeCompare(second.date));
     const pdf = new jsPDF({ unit: "mm", format: "a4" });
@@ -234,23 +274,32 @@ export default function StudentsPage() {
     pdf.text(`Section ${studentClass?.section ?? "—"}`, 20, 86);
     pdf.setDrawColor(34, 211, 238);
     pdf.setFillColor(255, 255, 255);
-    pdf.roundedRect(20, 99, 170, 48, 4, 4, "FD");
+    pdf.roundedRect(20, 99, 170, 75, 4, 4, "FD");
+    if (schoolResult.studentImageDataUrl) {
+      pdf.addImage(schoolResult.studentImageDataUrl, "PNG", 30, 109, 36, 54);
+    } else {
+      pdf.setDrawColor(203, 213, 225);
+      pdf.roundedRect(30, 109, 36, 54, 2, 2, "S");
+      pdf.setTextColor(100, 116, 139);
+      pdf.setFontSize(8);
+      pdf.text("Student photo", 48, 137, { align: "center" });
+    }
     pdf.setTextColor(100, 116, 139);
-    pdf.setFontSize(10);
-    pdf.text("Student", 30, 116);
-    pdf.text("Roll number", 30, 136);
-    pdf.text("Portal password", 30, 156);
+    pdf.setFontSize(8);
+    pdf.text("STUDENT", 77, 111);
+    pdf.text("ROLL NUMBER", 77, 132);
+    pdf.text("PORTAL PASSWORD", 77, 153);
     pdf.setTextColor(15, 23, 42);
-    pdf.setFontSize(15);
-    pdf.text(student.name, 75, 116);
-    pdf.setFontSize(20);
-    pdf.text(student.rollNumber, 75, 136);
+    pdf.setFontSize(12);
+    pdf.text(pdf.splitTextToSize(student.name, 103), 77, 119);
     pdf.setFontSize(14);
-    pdf.text(student.portalPassword, 75, 156);
+    pdf.text(student.rollNumber, 77, 140);
+    pdf.setFontSize(10);
+    pdf.text(student.portalPassword || "Reset password to reveal", 77, 161);
     pdf.setTextColor(71, 85, 105);
     pdf.setFontSize(10);
-    pdf.text("Examination datesheet", 20, 171);
-    let y = 184;
+    pdf.text("Examination datesheet", 20, 184);
+    let y = 196;
     datesheet.forEach((entry) => {
       pdf.setTextColor(30, 41, 59);
       const examDate = new Date(`${entry.date}T00:00:00`);
@@ -332,7 +381,7 @@ export default function StudentsPage() {
                     <tr className="text-slate-300 transition hover:bg-white/[0.04]" key={student.id}>
                       <td className="px-5 py-4"><p className="font-semibold text-white">{student.name}</p><p className="mt-1 text-xs text-slate-500">{student.email}</p></td>
                       <td className="px-5 py-4 font-mono text-cyan-200">{student.rollNumber}</td>
-                      <td className="px-5 py-4 font-mono text-amber-200">{student.portalPassword}</td>
+                      <td className="px-5 py-4 font-mono text-amber-200">{student.portalPassword || "Reset to reveal"}</td>
                       <td className="px-5 py-4">{studentClass ? `${studentClass.name} — ${studentClass.section}` : "Class unavailable"}</td>
                       <td className="whitespace-nowrap px-5 py-4">
                         <button className="mr-3 rounded-lg border border-cyan-300/30 bg-cyan-300/10 px-3 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/20 hover:text-white" onClick={() => downloadStudentSlip(student)} title="Generate roll slip with the class datesheet" type="button">Download slip</button>
@@ -362,7 +411,7 @@ export default function StudentsPage() {
         >
           <Formik<StudentFormValues>
             initialValues={formValues}
-            validationSchema={studentSchema}
+            validationSchema={makeStudentSchema(Boolean(editingStudentId))}
             onSubmit={async (values, { setStatus, setSubmitting }) => {
               const cleanName = values.name.trim();
               const cleanEmail = values.email.trim();
@@ -396,29 +445,32 @@ export default function StudentsPage() {
               }
 
               const nextStudent: SchoolStudent = {
-                id: editingStudentId ?? `student-${crypto.randomUUID()}`,
+                id: editingStudentId ?? "",
                 name: cleanName,
                 email: cleanEmail,
                 rollNumber: generatedRollNumber,
                 classId: values.classId,
-                portalPassword:
-                  existingStudent?.portalPassword ?? values.portalPassword,
+                portalPassword: values.portalPassword || existingStudent?.portalPassword,
+                profileImageUrl: values.profileImageUrl || null,
               };
 
-              if (!editingStudentId) {
-                const accountResult = await saveStudentAccount({
-                  name: cleanName,
-                  email: cleanEmail,
-                  rollNumber: generatedRollNumber,
-                  classId: values.classId,
-                  password: nextStudent.portalPassword,
-                });
-                if (accountResult.error) {
-                  setStatus(accountResult.error);
-                  setSubmitting(false);
-                  return;
-                }
+              const accountResult = await saveStudentAccount({
+                ...(editingStudentId ? { accountId: editingStudentId } : {}),
+                name: cleanName,
+                email: cleanEmail,
+                rollNumber: generatedRollNumber,
+                classId: values.classId,
+                ...(values.portalPassword ? { password: values.portalPassword } : {}),
+                ...(values.profileImageUrl
+                  ? { profileImageUrl: values.profileImageUrl }
+                  : {}),
+              });
+              if (accountResult.error || !accountResult.id) {
+                setStatus(accountResult.error ?? "The student account could not be saved.");
+                setSubmitting(false);
+                return;
               }
+              nextStudent.id = accountResult.id;
 
               const nextStudents = editingStudentId
                 ? students.map((student) =>
@@ -427,15 +479,11 @@ export default function StudentsPage() {
                 : [...students, nextStudent];
 
               setStudents(nextStudents);
-              window.localStorage.setItem(
-                studentsStorageKey,
-                JSON.stringify(nextStudents),
-              );
               setSubmitting(false);
               setFormValues(null);
             }}
           >
-            {({ isSubmitting, status, values }) => {
+            {({ isSubmitting, status, values, setFieldValue, setStatus }) => {
               const selectedClass = classes.find(
                 (classGroup) => classGroup.id === values.classId,
               );
@@ -499,6 +547,42 @@ export default function StudentsPage() {
                         {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
                       </ErrorMessage>
                     </label>
+                    <div className="rounded-xl border border-white/10 bg-slate-950/25 p-4">
+                      <label className="block text-sm font-medium text-slate-200">
+                        Student photo
+                        <input
+                          accept="image/png,image/jpeg,image/webp"
+                          className="mt-2 block w-full text-sm text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-cyan-300/10 file:px-3 file:py-2 file:font-semibold file:text-cyan-100 hover:file:bg-cyan-300/20"
+                          onChange={async (event) => {
+                            const input = event.currentTarget;
+                            const photo = input.files?.[0];
+                            if (!photo) return;
+                            try {
+                              const result = await uploadStudentPhoto(photo);
+                              if (result.error || !result.secureUrl) {
+                                setStatus(result.error ?? "Student photo upload failed.");
+                                return;
+                              }
+                              await setFieldValue("profileImageUrl", result.secureUrl);
+                              setStatus(undefined);
+                            } catch (error) {
+                              console.error("Student photo upload failed:", error);
+                              setStatus("Student photo upload failed.");
+                            } finally {
+                              input.value = "";
+                            }
+                          }}
+                          type="file"
+                        />
+                      </label>
+                      {values.profileImageUrl ? (
+                        <img
+                          alt="Student photo preview"
+                          className="mt-3 h-20 w-20 rounded-xl border border-white/10 object-cover"
+                          src={values.profileImageUrl}
+                        />
+                      ) : null}
+                    </div>
                     <label className="block text-sm font-medium text-slate-200">
                       Email address
                       <Field
@@ -539,7 +623,20 @@ export default function StudentsPage() {
                           <p className="mt-2 font-mono text-sm text-amber-200">
                             Generated password: {values.portalPassword}
                           </p>
-                        ) : null}
+                        ) : (
+                          <div className="mt-2 flex flex-wrap items-center gap-3">
+                            <span className="text-xs text-cyan-200/70">
+                              {values.portalPassword ? `New password: ${values.portalPassword}` : "Stored passwords are never displayed."}
+                            </span>
+                            <button
+                              className="text-xs font-semibold text-cyan-200 hover:text-white"
+                              onClick={() => setFieldValue("portalPassword", generateStudentPassword())}
+                              type="button"
+                            >
+                              Reset password
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ) : null}
                   </div>

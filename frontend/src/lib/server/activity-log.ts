@@ -5,8 +5,8 @@ import { getDatabase } from "@/lib/db/mongodb";
 
 export type ActivityActor = {
   id: string;
-  name: string | null | undefined;
-  email: string | null | undefined;
+  name?: string | null;
+  email?: string | null;
   role: string;
   schoolId: string | null;
 };

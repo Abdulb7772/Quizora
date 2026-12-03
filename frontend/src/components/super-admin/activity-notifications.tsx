@@ -43,7 +43,26 @@ export function ActivityNotifications() {
   };
 
   useEffect(() => {
-    void refreshNotifications();
+    let active = true;
+    loadActivityNotifications()
+      .then((result) => {
+        if (!active) return;
+        setNotifications(result.notifications);
+        setUnreadCount(result.unreadCount);
+        setError(null);
+      })
+      .catch((loadError: unknown) => {
+        if (!active) return;
+        console.error("Activity notifications could not be loaded:", loadError);
+        setError("Notifications could not be loaded.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   const markRead = async (id: string) => {

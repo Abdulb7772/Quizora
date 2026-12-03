@@ -51,7 +51,7 @@ export async function saveStudentAccount(input: unknown) {
 
   const existingRoll = await accounts.findByEmail(parsed.data.email);
   if (existingRoll && existingRoll._id.toString() !== parsed.data.accountId) {
-    return { error: "That email is already in use." };
+    return { error: "That email is already in use.", id: null };
   }
   const duplicateRollNumber = await accounts.findStudentBySchoolRollNumber(
     session.user.schoolId,
@@ -147,13 +147,14 @@ export async function loadSchoolAdminStudents() {
 function isUploadedStudentPhoto(url: string, schoolId: string) {
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
   if (!cloudName) return false;
+  const schoolFolder = schoolId.replace(/[^a-zA-Z0-9_-]/g, "-");
   try {
     const parsedUrl = new URL(url);
     return (
       parsedUrl.protocol === "https:" &&
       parsedUrl.hostname === "res.cloudinary.com" &&
       parsedUrl.pathname.startsWith(`/${cloudName}/image/upload/`) &&
-      parsedUrl.pathname.includes(`/quizora/students/${schoolId}/`)
+      parsedUrl.pathname.includes(`/quizora/students/${schoolFolder}/`)
     );
   } catch {
     return false;

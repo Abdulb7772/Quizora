@@ -1,31 +1,20 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useSession } from "next-auth/react";
 
-import {
-  classesStorageKey,
-  defaultClasses,
-  defaultTeachers,
-  normalizeTeachers,
-  readStoredData,
-  teachersStorageKey,
-  type SchoolClass,
-  type SchoolTeacher,
-} from "@/lib/school-admin-data";
-import {
-  teacherAssessmentsStorageKey,
-  teacherMcqsStorageKey,
-  type TeacherAssessment,
-  type TeacherMcq,
-} from "@/lib/teacher-data";
+import type { SchoolClass, SchoolTeacher } from "@/lib/school-admin-data";
+import type { TeacherAssessment, TeacherMcq } from "@/lib/teacher-data";
 import { saveTeacherMcqs } from "../mcqs/db-actions";
+import { loadTeacherMcqs } from "../mcqs/db-actions";
+import {
+  loadTeacherAssignmentContext,
+  loadTeacherAssessments,
+} from "../tests/db-actions";
 
 const optionLabels = ["A", "B", "C", "D"];
 
 export default function TeacherAnswersPage() {
-  const { data: session } = useSession();
-  const [classes, setClasses] = useState<SchoolClass[]>(defaultClasses);
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [teacher, setTeacher] = useState<SchoolTeacher | null>(null);
   const [assessments, setAssessments] = useState<TeacherAssessment[]>([]);
   const [mcqs, setMcqs] = useState<TeacherMcq[]>([]);
@@ -33,29 +22,40 @@ export default function TeacherAnswersPage() {
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    const storedTeachers = normalizeTeachers(readStoredData(teachersStorageKey, defaultTeachers));
-    const currentTeacher = storedTeachers.find(
-      (item) =>
-        item.accountId === session?.user.id ||
-        item.email.toLowerCase() === session?.user.email?.toLowerCase(),
-    ) ?? null;
-    const storedAssessments = readStoredData<TeacherAssessment[]>(teacherAssessmentsStorageKey, []);
-
-    queueMicrotask(() => {
-      setClasses(readStoredData(classesStorageKey, defaultClasses));
-      setTeacher(currentTeacher);
-      setAssessments(storedAssessments);
-      setMcqs(readStoredData<TeacherMcq[]>(teacherMcqsStorageKey, []));
-      setSelectedAssessmentId(storedAssessments[0]?.id ?? "");
+    void Promise.all([
+      loadTeacherAssignmentContext(),
+      loadTeacherAssessments(),
+      loadTeacherMcqs(),
+    ]).then(([contextResult, assessmentResult, mcqResult]) => {
+      if (contextResult.error || assessmentResult.error || mcqResult.error) {
+        setNotice(
+          contextResult.error ??
+            assessmentResult.error ??
+            mcqResult.error ??
+            "Could not load teacher data.",
+        );
+        return;
+      }
+      setTeacher(contextResult.teacher);
+      setClasses(contextResult.classes);
+      setAssessments(assessmentResult.assessments);
+      setMcqs(mcqResult.mcqs);
+      setSelectedAssessmentId(assessmentResult.assessments[0]?.id ?? "");
+    }).catch((error: unknown) => {
+      console.error("Teacher answer data could not be loaded:", error);
+      setNotice("Could not load teacher answer data.");
     });
-  }, [session?.user.email, session?.user.id]);
+  }, []);
 
   const teacherAssessments = useMemo(
     () =>
       assessments.filter(
         (assessment) =>
-          !teacher ||
-          (assessment.classId === teacher.classId && teacher.subjects.includes(assessment.subject)),
+          Boolean(
+            teacher &&
+              assessment.classId === teacher.classId &&
+              teacher.subjects.includes(assessment.subject),
+          ),
       ),
     [assessments, teacher],
   );
@@ -70,11 +70,14 @@ export default function TeacherAnswersPage() {
     );
     const updatedMcq = nextMcqs.find((mcq) => mcq.id === mcqId);
     if (!updatedMcq) return;
-    setMcqs(nextMcqs);
-    window.localStorage.setItem(teacherMcqsStorageKey, JSON.stringify(nextMcqs));
     try {
       const result = await saveTeacherMcqs({ mcqs: [updatedMcq] });
-      setNotice(result.error ? `Could not save answer: ${result.error}` : "Answer saved.");
+      if (result.error) {
+        setNotice(`Could not save answer: ${result.error}`);
+        return;
+      }
+      setMcqs(nextMcqs);
+      setNotice("Answer saved.");
     } catch (error) {
       setNotice(
         error instanceof Error

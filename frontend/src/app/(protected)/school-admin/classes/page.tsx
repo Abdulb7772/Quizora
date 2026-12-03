@@ -1,15 +1,16 @@
 "use client";
 
 import { ErrorMessage, Field, FieldArray, Form, Formik } from "formik";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as Yup from "yup";
 
 import {
-  classesStorageKey,
-  defaultClasses,
-  readStoredData,
-  type SchoolClass,
-} from "@/lib/school-admin-data";
+  deleteSchoolAdminRecord,
+  loadSchoolAdminRecords,
+  saveSchoolAdminRecord,
+} from "@/app/(protected)/school-admin/data-actions";
+import type { SchoolClass } from "@/lib/school-admin-data";
+import { showError } from "@/lib/toast";
 import { textField } from "@/lib/validation";
 
 type ClassFormValues = {
@@ -46,11 +47,34 @@ const fieldClass =
   "mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60";
 
 export default function ClassesPage() {
-  const [classes, setClasses] = useState<SchoolClass[]>(() =>
-    readStoredData(classesStorageKey, defaultClasses),
-  );
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [hydrated, setHydrated] = useState(false);
   const [editingClassId, setEditingClassId] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<ClassFormValues | null>(null);
+
+  useEffect(() => {
+    void loadSchoolAdminRecords({ entity: "classes" }).then((result) => {
+      if (result.error) {
+        showError(result.error);
+      } else {
+        setClasses(
+          result.records.map((record) => ({
+            id: String(record.id),
+            name: String(record.name ?? ""),
+            section: String(record.section ?? ""),
+            subjects: Array.isArray(record.subjects)
+              ? record.subjects.map(String)
+              : [],
+          })),
+        );
+      }
+      setHydrated(true);
+    }).catch((error: unknown) => {
+      console.error("School classes could not be loaded:", error);
+      showError("School classes could not be loaded.");
+      setHydrated(true);
+    });
+  }, []);
 
   const openNewClassForm = () => {
     setEditingClassId(null);
@@ -70,11 +94,19 @@ export default function ClassesPage() {
     setFormValues(null);
   };
 
-  const deleteClass = (classId: string) => {
+  const deleteClass = async (classId: string) => {
+    const result = await deleteSchoolAdminRecord({ entity: "classes", id: classId });
+    if (result.error) {
+      showError(result.error);
+      return;
+    }
     const nextClasses = classes.filter((classGroup) => classGroup.id !== classId);
     setClasses(nextClasses);
-    window.localStorage.setItem(classesStorageKey, JSON.stringify(nextClasses));
   };
+
+  if (!hydrated) {
+    return <div className="min-h-96" aria-hidden="true" />;
+  }
 
   return (
     <div>
@@ -172,7 +204,7 @@ export default function ClassesPage() {
           <Formik<ClassFormValues>
             initialValues={formValues}
             validationSchema={classSchema}
-            onSubmit={(values, { setStatus, setSubmitting }) => {
+            onSubmit={async (values, { setStatus, setSubmitting }) => {
               const cleanName = values.name.trim();
               const cleanSection = values.section.trim();
               const cleanSubjects = values.subjects
@@ -193,22 +225,27 @@ export default function ClassesPage() {
               }
 
               const nextClass: SchoolClass = {
-                id: editingClassId ?? `class-${Date.now()}`,
+                id: editingClassId ?? `class-${crypto.randomUUID()}`,
                 name: cleanName,
                 section: cleanSection,
                 subjects: cleanSubjects,
               };
 
+              const result = await saveSchoolAdminRecord({
+                entity: "classes",
+                record: nextClass,
+              });
+              if (result.error) {
+                setStatus(result.error);
+                setSubmitting(false);
+                return;
+              }
               const nextClasses = editingClassId
                 ? classes.map((classGroup) =>
                     classGroup.id === editingClassId ? nextClass : classGroup,
                   )
                 : [...classes, nextClass];
               setClasses(nextClasses);
-              window.localStorage.setItem(
-                classesStorageKey,
-                JSON.stringify(nextClasses),
-              );
               setSubmitting(false);
               setFormValues(null);
             }}

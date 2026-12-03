@@ -35,6 +35,10 @@ function localStudentDataFallback() {
   };
 }
 
+function isDevelopmentDemoStudent(userId: string) {
+  return userId === "demo-student" && process.env.NODE_ENV !== "production";
+}
+
 export async function loadStudentAssessmentData() {
   const session = await auth();
   if (session?.user.role !== "student" || !session.user.schoolId) {
@@ -48,12 +52,22 @@ export async function loadStudentAssessmentData() {
     };
   }
 
+  if (isDevelopmentDemoStudent(session.user.id)) {
+    return localStudentDataFallback();
+  }
   if (
     !process.env.MONGODB_URI ||
     !process.env.MONGODB_DB_NAME ||
     !/^[a-f\d]{24}$/i.test(session.user.id)
   ) {
-    return localStudentDataFallback();
+    return {
+      error: "Student assessment data is unavailable without a verified database account.",
+      source: "database" as const,
+      student: null,
+      assessments: [] as TeacherAssessment[],
+      mcqs: [] as TeacherMcq[],
+      attempts: [] as StudentAttempt[],
+    };
   }
 
   const database = await getDatabase();
@@ -81,6 +95,11 @@ export async function loadStudentAssessmentData() {
       schoolId: account.schoolId,
       classId: account.classId,
       active: true,
+      $or: [
+        { assignedStudentIds: { $exists: false } },
+        { assignedStudentIds: { $size: 0 } },
+        { assignedStudentIds: session.user.id },
+      ],
     })
     .sort({ createdAtDocument: -1 })
     .toArray();
@@ -262,6 +281,9 @@ export async function startStudentAssessment(input: unknown) {
     return { error: "Invalid assessment." };
   }
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
+    if (!isDevelopmentDemoStudent(session.user.id)) {
+      return { error: "Assessments cannot be started without a database." };
+    }
     return {
       error: null,
       startedAt: new Date().toISOString(),
@@ -290,6 +312,11 @@ export async function startStudentAssessment(input: unknown) {
     schoolId: account.schoolId,
     classId: account.classId,
     active: true,
+    $or: [
+      { assignedStudentIds: { $exists: false } },
+      { assignedStudentIds: { $size: 0 } },
+      { assignedStudentIds: session.user.id },
+    ],
   });
   if (!assessment) {
     return { error: "This assessment is not active for your class." };
@@ -438,7 +465,9 @@ export async function finishStudentAssessment(input: unknown) {
     return { error: "Invalid assessment." };
   }
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
-    return { error: null };
+    return isDevelopmentDemoStudent(session.user.id)
+      ? { error: null }
+      : { error: "Assessment results cannot be saved without a database." };
   }
 
   const database = await getDatabase();
@@ -533,7 +562,9 @@ export async function saveStudentAssessmentProgress(input: unknown) {
     return { error: "Invalid assessment progress." };
   }
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
-    return { error: null };
+    return isDevelopmentDemoStudent(session.user.id)
+      ? { error: null }
+      : { error: "Assessment progress cannot be saved without a database." };
   }
 
   const result = await (await getDatabase())
@@ -568,7 +599,9 @@ export async function loadStudentAttemptStatus(input: unknown) {
     return { error: "Invalid assessment.", status: null };
   }
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
-    return { error: null, status: "in_progress" };
+    return isDevelopmentDemoStudent(session.user.id)
+      ? { error: null, status: "in_progress" }
+      : { error: "Assessment status is unavailable without a database.", status: null };
   }
 
   const attempt = await (await getDatabase())
@@ -593,7 +626,9 @@ export async function loadStudentRestartRequest() {
     return { error: "Unauthorized.", attempt: null };
   }
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
-    return { error: null, attempt: null };
+    return isDevelopmentDemoStudent(session.user.id)
+      ? { error: null, attempt: null }
+      : { error: "Restart status is unavailable without a database.", attempt: null };
   }
 
   const database = await getDatabase();

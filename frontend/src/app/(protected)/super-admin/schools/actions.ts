@@ -8,6 +8,7 @@ import { AccountModel } from "@backend/models/account.model";
 import { SchoolModel } from "@backend/models/school.model";
 import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db/mongodb";
+import { writeActivity } from "@/lib/server/activity-log";
 
 const codeSchema = z
   .string()
@@ -46,6 +47,7 @@ async function requireSuperAdmin() {
   if (session?.user?.role !== "super_admin") {
     throw new Error("Unauthorized");
   }
+  return session.user;
 }
 
 function firstIssue(error: z.ZodError) {
@@ -63,7 +65,7 @@ function schoolSlug(name: string) {
 }
 
 export async function createSchool(input: unknown) {
-  await requireSuperAdmin();
+  const actor = await requireSuperAdmin();
 
   const parsed = createSchema.safeParse(input);
 
@@ -85,6 +87,10 @@ export async function createSchool(input: unknown) {
   }
 
   await schools.create({ ...parsed.data, code });
+  await writeActivity(actor, {
+    action: "school_created",
+    description: `Created school ${parsed.data.name}`,
+  });
   revalidatePath("/super-admin/accounts");
   refresh();
 
@@ -92,7 +98,7 @@ export async function createSchool(input: unknown) {
 }
 
 export async function updateSchool(input: unknown) {
-  await requireSuperAdmin();
+  const actor = await requireSuperAdmin();
 
   const parsed = updateSchema.safeParse(input);
 
@@ -110,12 +116,16 @@ export async function updateSchool(input: unknown) {
     return { error: "School not found." };
   }
 
+  await writeActivity(actor, {
+    action: "school_updated",
+    description: `Updated school ${parsed.data.name}`,
+  });
   refresh();
   return { error: null };
 }
 
 export async function deleteSchool(input: unknown) {
-  await requireSuperAdmin();
+  const actor = await requireSuperAdmin();
 
   const parsed = deleteSchema.safeParse(input);
 
@@ -144,6 +154,10 @@ export async function deleteSchool(input: unknown) {
   }
 
   await schools.remove(parsed.data.id);
+  await writeActivity(actor, {
+    action: "school_deleted",
+    description: `Deleted school ${school.name}`,
+  });
   refresh();
 
   return { error: null };

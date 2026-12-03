@@ -3,35 +3,36 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import {
-  defaultTeachers,
-  normalizeTeachers,
-  readStoredData,
-  teachersStorageKey,
-  type SchoolTeacher,
-} from "@/lib/school-admin-data";
+import { loadSchoolAdminTeachers } from "@/app/(protected)/school-admin/teachers/actions";
+import { loadSchoolAdminRecords } from "@/app/(protected)/school-admin/data-actions";
+import type { SchoolClass, SchoolTeacher } from "@/lib/school-admin-data";
+import { showError } from "@/lib/toast";
 
 export default function TeacherCredentialsPage() {
   const [teachers, setTeachers] = useState<SchoolTeacher[]>([]);
-  const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
 
   useEffect(() => {
-    queueMicrotask(() => {
-      setTeachers(normalizeTeachers(readStoredData(teachersStorageKey, defaultTeachers)));
+    void Promise.all([
+      loadSchoolAdminTeachers(),
+      loadSchoolAdminRecords({ entity: "classes" }),
+    ]).then(([teacherResult, classResult]) => {
+      if (teacherResult.error) showError(teacherResult.error);
+      else setTeachers(teacherResult.teachers);
+      if (classResult.error) showError(classResult.error);
+      else {
+        setClasses(classResult.records.map((record) => ({
+          id: String(record.id),
+          name: String(record.name ?? ""),
+          section: String(record.section ?? ""),
+          subjects: Array.isArray(record.subjects) ? record.subjects.map(String) : [],
+        })));
+      }
+    }).catch((error: unknown) => {
+      console.error("Teacher account data could not be loaded:", error);
+      showError("Teacher account data could not be loaded.");
     });
   }, []);
-
-  const togglePassword = (teacherId: string) => {
-    setRevealedIds((currentIds) => {
-      const nextIds = new Set(currentIds);
-      if (nextIds.has(teacherId)) {
-        nextIds.delete(teacherId);
-      } else {
-        nextIds.add(teacherId);
-      }
-      return nextIds;
-    });
-  };
 
   return (
     <div>
@@ -40,7 +41,7 @@ export default function TeacherCredentialsPage() {
           <p className="text-sm font-semibold uppercase tracking-wider text-amber-200">Access</p>
           <h1 className="mt-2 text-3xl font-semibold text-white">Teacher login credentials</h1>
           <p className="mt-2 text-slate-400">
-            View the email and password each teacher uses to access the teacher workspace.
+            Review school-scoped login details and assignments. Passwords are never stored in readable form.
           </p>
         </div>
         <Link
@@ -53,7 +54,7 @@ export default function TeacherCredentialsPage() {
 
       <div className="mt-8 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
         {teachers.map((teacher) => {
-          const isRevealed = revealedIds.has(teacher.id);
+          const teacherClass = classes.find((item) => item.id === teacher.classId);
           return (
             <article
               className="rounded-2xl border border-white/10 bg-white/[0.05] p-5 shadow-xl shadow-slate-950/10 backdrop-blur-md"
@@ -67,25 +68,18 @@ export default function TeacherCredentialsPage() {
                   <p className="mt-1 break-all text-sm text-slate-200">{teacher.email}</p>
                 </div>
                 <div>
-                  <p className="text-xs uppercase tracking-wider text-slate-500">Password</p>
-                  <p className="mt-1 font-mono text-sm text-amber-200">
-                    {teacher.portalPassword
-                      ? isRevealed
-                        ? teacher.portalPassword
-                        : "••••••••"
-                      : "Not configured"}
+                  <p className="text-xs uppercase tracking-wider text-slate-500">Assignment</p>
+                  <p className="mt-1 text-sm text-slate-200">
+                    {teacherClass
+                      ? `${teacherClass.name} — Section ${teacherClass.section}`
+                      : "Not assigned"}
+                    {teacher.subjects.length ? ` · ${teacher.subjects.join(", ")}` : ""}
                   </p>
                 </div>
+                <p className="text-xs text-slate-400">
+                  To reset this password, manage the teacher account.
+                </p>
               </div>
-              {teacher.portalPassword ? (
-                <button
-                  className="mt-4 w-full rounded-xl border border-amber-200/20 bg-amber-200/10 px-3 py-2.5 text-sm font-semibold text-amber-100 transition hover:bg-amber-200/20"
-                  onClick={() => togglePassword(teacher.id)}
-                  type="button"
-                >
-                  {isRevealed ? "Hide password" : "Show password"}
-                </button>
-              ) : null}
             </article>
           );
         })}

@@ -1,214 +1,134 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import {
-  classesStorageKey,
-  defaultClasses,
-  readStoredData,
-  studentsStorageKey,
-  type SchoolClass,
-  type SchoolStudent,
-} from "@/lib/school-admin-data";
+import { loadSchoolAdminAssessmentData } from "@/app/(protected)/school-admin/tests/actions";
+import { showError } from "@/lib/toast";
 
-type TestQuestion = {
-  id: string;
-  question: string;
-  options: string[];
-  answer: string;
-};
-
-type SchoolTest = {
-  id: string;
-  title: string;
-  subject: string;
-  date: string;
-  duration: string;
-  questions: TestQuestion[];
-};
-
-const testsByClass: Record<string, SchoolTest[]> = {
-  "class-9-a": [
-    {
-      id: "class-9-maths-midterm",
-      title: "Mathematics Midterm",
-      subject: "Mathematics",
-      date: "18 Oct 2026",
-      duration: "45 min",
-      questions: [
-        {
-          id: "q1",
-          question: "What is the value of 3² + 4²?",
-          options: ["12", "25", "49", "7"],
-          answer: "25",
-        },
-        {
-          id: "q2",
-          question: "Which number is a prime number?",
-          options: ["21", "27", "29", "33"],
-          answer: "29",
-        },
-        {
-          id: "q3",
-          question: "What is the perimeter of a square with side 6 cm?",
-          options: ["12 cm", "18 cm", "24 cm", "36 cm"],
-          answer: "24 cm",
-        },
-      ],
-    },
-    {
-      id: "class-9-science-unit-1",
-      title: "Science Unit 1",
-      subject: "Science",
-      date: "12 Oct 2026",
-      duration: "30 min",
-      questions: [
-        {
-          id: "q1",
-          question: "What is the basic unit of life?",
-          options: ["Atom", "Cell", "Tissue", "Organ"],
-          answer: "Cell",
-        },
-        {
-          id: "q2",
-          question: "Which gas do plants absorb during photosynthesis?",
-          options: ["Oxygen", "Nitrogen", "Carbon dioxide", "Hydrogen"],
-          answer: "Carbon dioxide",
-        },
-      ],
-    },
-  ],
-  "class-10-a": [
-    {
-      id: "class-10-physics-midterm",
-      title: "Physics Midterm",
-      subject: "Physics",
-      date: "20 Oct 2026",
-      duration: "45 min",
-      questions: [
-        {
-          id: "q1",
-          question: "What is the SI unit of force?",
-          options: ["Joule", "Newton", "Watt", "Pascal"],
-          answer: "Newton",
-        },
-        {
-          id: "q2",
-          question: "Which quantity has both magnitude and direction?",
-          options: ["Mass", "Speed", "Distance", "Velocity"],
-          answer: "Velocity",
-        },
-        {
-          id: "q3",
-          question: "What does a straight line on a distance-time graph indicate?",
-          options: ["Rest", "Uniform speed", "Acceleration", "Falling"],
-          answer: "Uniform speed",
-        },
-      ],
-    },
-  ],
-};
+type AssessmentData = Awaited<
+  ReturnType<typeof loadSchoolAdminAssessmentData>
+>;
+type SchoolClass = AssessmentData["classes"][number];
+type SchoolAssessment = AssessmentData["assessments"][number];
 
 function classLabel(classGroup: SchoolClass) {
   return `${classGroup.name} — Section ${classGroup.section}`;
 }
 
-function scoreFor(studentIndex: number, questionCount: number) {
-  return Math.min(questionCount, Math.max(0, questionCount - ((studentIndex + 1) % 3)));
-}
-
-function testStudents(test: SchoolTest, students: SchoolStudent[], classId: string) {
-  return students
-    .filter((student) => student.classId === classId)
-    .map((student, index) => {
-      const score = scoreFor(index, test.questions.length);
-      return {
-        ...student,
-        score,
-        percentage: Math.round((score / test.questions.length) * 100),
-      };
-    });
-}
-
 export default function TestsPage() {
-  const [classes] = useState<SchoolClass[]>(() =>
-    readStoredData(classesStorageKey, defaultClasses),
-  );
-  const [students] = useState<SchoolStudent[]>(() =>
-    readStoredData(studentsStorageKey, []),
-  );
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [assessments, setAssessments] = useState<SchoolAssessment[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
-  const [selectedTestId, setSelectedTestId] = useState<string | null>(null);
+  const [selectedAssessmentId, setSelectedAssessmentId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
-  const selectedClass = classes.find((classGroup) => classGroup.id === selectedClassId);
-  const selectedTest = selectedClassId && selectedTestId
-    ? testsByClass[selectedClassId]?.find((test) => test.id === selectedTestId)
-    : undefined;
+  useEffect(() => {
+    void loadSchoolAdminAssessmentData().then((result) => {
+      if (result.error) {
+        showError(result.error);
+      } else {
+        setClasses(result.classes);
+        setAssessments(result.assessments);
+      }
+      setLoading(false);
+    }).catch((error: unknown) => {
+      console.error("School assessments could not be loaded:", error);
+      showError("School assessments could not be loaded.");
+      setLoading(false);
+    });
+  }, []);
 
-  const goToClasses = () => {
-    setSelectedClassId(null);
-    setSelectedTestId(null);
-  };
+  const selectedClass = classes.find((item) => item.id === selectedClassId);
+  const selectedAssessment = assessments.find(
+    (item) => item.id === selectedAssessmentId,
+  );
+  const classAssessments = useMemo(
+    () => assessments.filter((item) => item.classId === selectedClassId),
+    [assessments, selectedClassId],
+  );
 
-  const goToTests = () => setSelectedTestId(null);
+  if (loading) {
+    return <div className="min-h-96" aria-hidden="true" />;
+  }
 
-  if (selectedClass && selectedTest) {
-    const scores = testStudents(selectedTest, students, selectedClass.id);
+  if (selectedClass && selectedAssessment) {
+    const scores = selectedAssessment.attempts;
     const average = scores.length
-      ? Math.round(scores.reduce((sum, student) => sum + student.percentage, 0) / scores.length)
+      ? Math.round(
+          scores.reduce((sum, attempt) => sum + attempt.percentage, 0) /
+            scores.length,
+        )
       : 0;
-
     return (
       <div>
         <button
           className="mb-6 text-sm font-semibold text-cyan-200 hover:text-white"
-          onClick={goToTests}
+          onClick={() => setSelectedAssessmentId(null)}
           type="button"
         >
           ← Back to {selectedClass.name} tests
         </button>
-        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
             <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">
               {classLabel(selectedClass)}
             </p>
-            <h1 className="mt-2 text-3xl font-semibold text-white">{selectedTest.title}</h1>
+            <h1 className="mt-2 text-3xl font-semibold text-white">
+              {selectedAssessment.title}
+            </h1>
             <p className="mt-2 text-slate-400">
-              {selectedTest.subject} · {selectedTest.date} · {selectedTest.duration}
+              {selectedAssessment.subject} · {selectedAssessment.kind} ·{" "}
+              {selectedAssessment.durationMinutes} min
             </p>
           </div>
           <div className="rounded-xl border border-cyan-300/20 bg-cyan-300/10 px-4 py-3 text-right">
-            <p className="text-xs uppercase tracking-wider text-cyan-200/70">Class average</p>
+            <p className="text-xs uppercase tracking-wider text-cyan-200/70">
+              Average score
+            </p>
             <p className="mt-1 text-2xl font-bold text-white">{average}%</p>
           </div>
-        </div>
+        </header>
 
         <section className="mt-8" aria-labelledby="student-scores-heading">
           <div className="mb-4 flex items-baseline justify-between gap-4">
             <h2 className="text-xl font-semibold text-white" id="student-scores-heading">
-              Student scores
+              Student attempts
             </h2>
-            <span className="text-sm text-slate-400">{scores.length} students</span>
+            <span className="text-sm text-slate-400">
+              {scores.length} completed attempts
+            </span>
           </div>
           <div className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.05] shadow-xl shadow-slate-950/10 backdrop-blur-md">
             {scores.length ? (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[560px] text-left text-sm">
+                <table className="w-full min-w-[700px] text-left text-sm">
                   <thead className="border-b border-white/10 bg-slate-950/30 text-xs uppercase tracking-wider text-slate-500">
                     <tr>
                       <th className="px-5 py-4 font-medium">Student</th>
                       <th className="px-5 py-4 font-medium">Roll number</th>
+                      <th className="px-5 py-4 font-medium">Attempt</th>
                       <th className="px-5 py-4 font-medium">Score</th>
-                      <th className="px-5 py-4 text-right font-medium">Percentage</th>
+                      <th className="px-5 py-4 font-medium">Status</th>
+                      <th className="px-5 py-4 text-right font-medium">Submitted</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10">
-                    {scores.map((student) => (
-                      <tr className="text-slate-300" key={student.id}>
-                        <td className="px-5 py-4 font-semibold text-white">{student.name}</td>
-                        <td className="px-5 py-4">{student.rollNumber}</td>
-                        <td className="px-5 py-4">{student.score} / {selectedTest.questions.length}</td>
-                        <td className="px-5 py-4 text-right font-bold text-cyan-200">{student.percentage}%</td>
+                    {scores.map((attempt) => (
+                      <tr className="text-slate-300" key={attempt.id}>
+                        <td className="px-5 py-4 font-semibold text-white">
+                          {attempt.studentName}
+                        </td>
+                        <td className="px-5 py-4 font-mono">{attempt.rollNumber}</td>
+                        <td className="px-5 py-4">#{attempt.attemptNumber}</td>
+                        <td className="px-5 py-4 font-semibold text-cyan-200">
+                          {attempt.score} / {attempt.total} · {attempt.percentage}%
+                        </td>
+                        <td className="px-5 py-4 capitalize">{attempt.status.replace("-", " ")}</td>
+                        <td className="px-5 py-4 text-right">
+                          {attempt.submittedAt
+                            ? new Date(attempt.submittedAt).toLocaleString()
+                            : "—"}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -216,7 +136,7 @@ export default function TestsPage() {
               </div>
             ) : (
               <p className="p-8 text-center text-sm text-slate-400">
-                No students are assigned to this class yet.
+                No students have completed this assessment yet.
               </p>
             )}
           </div>
@@ -224,13 +144,12 @@ export default function TestsPage() {
 
         <section className="mt-8" aria-labelledby="test-paper-heading">
           <div className="mb-4">
-            <h2 className="text-xl font-semibold text-white" id="test-paper-heading">Full test</h2>
-            <p className="mt-1 text-sm text-slate-400">
-              Questions and answer options included in this test.
-            </p>
+            <h2 className="text-xl font-semibold text-white" id="test-paper-heading">
+              Questions and answer key
+            </h2>
           </div>
           <div className="space-y-4">
-            {selectedTest.questions.map((question, index) => (
+            {selectedAssessment.questions.map((question, index) => (
               <article
                 className="rounded-2xl border border-white/10 bg-white/[0.05] p-5 backdrop-blur-md"
                 key={question.id}
@@ -242,17 +161,19 @@ export default function TestsPage() {
                   <div className="min-w-0">
                     <h3 className="font-semibold text-white">{question.question}</h3>
                     <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                      {question.options.map((option) => (
+                      {question.options.map((option, optionIndex) => (
                         <div
                           className={`rounded-lg border px-3 py-2 text-sm ${
-                            option === question.answer
+                            question.correctOption === optionIndex
                               ? "border-emerald-300/30 bg-emerald-300/10 text-emerald-200"
                               : "border-white/10 bg-slate-950/20 text-slate-400"
                           }`}
-                          key={option}
+                          key={`${question.id}-${optionIndex}`}
                         >
                           {option}
-                          {option === question.answer ? " · Correct answer" : ""}
+                          {question.correctOption === optionIndex
+                            ? " · Correct answer"
+                            : ""}
                         </div>
                       ))}
                     </div>
@@ -260,6 +181,11 @@ export default function TestsPage() {
                 </div>
               </article>
             ))}
+            {!selectedAssessment.questions.length ? (
+              <p className="rounded-2xl border border-white/10 bg-white/[0.05] p-6 text-sm text-slate-400">
+                This assessment does not have any saved questions.
+              </p>
+            ) : null}
           </div>
         </section>
       </div>
@@ -267,68 +193,62 @@ export default function TestsPage() {
   }
 
   if (selectedClass) {
-    const classTests = testsByClass[selectedClass.id] ?? [];
     return (
       <div>
         <button
           className="mb-6 text-sm font-semibold text-cyan-200 hover:text-white"
-          onClick={goToClasses}
+          onClick={() => setSelectedClassId(null)}
           type="button"
         >
           ← Back to classes
         </button>
-        <div>
-          <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">Examinations</p>
-          <h1 className="mt-2 text-3xl font-semibold text-white">{classLabel(selectedClass)}</h1>
-          <p className="mt-2 text-slate-400">Tests and average scores for this class.</p>
-        </div>
-
-        {classTests.length ? (
-          <div className="mt-8 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.05] shadow-xl shadow-slate-950/10 backdrop-blur-md">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[680px] text-left text-sm">
-                <thead className="border-b border-white/10 bg-slate-950/30 text-xs uppercase tracking-wider text-slate-500">
-                  <tr>
-                    <th className="px-5 py-4 font-medium">Test</th>
-                    <th className="px-5 py-4 font-medium">Subject</th>
-                    <th className="px-5 py-4 font-medium">Date</th>
-                    <th className="px-5 py-4 font-medium">Students</th>
-                    <th className="px-5 py-4 text-right font-medium">Average</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/10">
-                  {classTests.map((test) => {
-                    const scores = testStudents(test, students, selectedClass.id);
-                    const average = scores.length
-                      ? Math.round(scores.reduce((sum, student) => sum + student.percentage, 0) / scores.length)
-                      : 0;
-                    return (
-                      <tr
-                        className="cursor-pointer text-slate-300 transition hover:bg-cyan-300/[0.06]"
-                        key={test.id}
-                        onClick={() => setSelectedTestId(test.id)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") setSelectedTestId(test.id);
-                        }}
-                        role="button"
-                        tabIndex={0}
-                      >
-                        <td className="px-5 py-4 font-semibold text-white">{test.title}</td>
-                        <td className="px-5 py-4">{test.subject}</td>
-                        <td className="px-5 py-4">{test.date}</td>
-                        <td className="px-5 py-4">{scores.length}</td>
-                        <td className="px-5 py-4 text-right font-bold text-cyan-200">{average}%</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+        <header>
+          <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">
+            Examinations
+          </p>
+          <h1 className="mt-2 text-3xl font-semibold text-white">
+            {classLabel(selectedClass)}
+          </h1>
+          <p className="mt-2 text-slate-400">
+            Assessments and completed student scores for this class.
+          </p>
+        </header>
+        {classAssessments.length ? (
+          <div className="mt-8 grid gap-4 md:grid-cols-2">
+            {classAssessments.map((assessment) => (
+              <button
+                className="rounded-2xl border border-white/10 bg-white/[0.05] p-5 text-left shadow-xl transition hover:border-cyan-300/40 hover:bg-cyan-300/[0.06]"
+                key={assessment.id}
+                onClick={() => setSelectedAssessmentId(assessment.id)}
+                type="button"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-semibold text-white">{assessment.title}</h2>
+                    <p className="mt-1 text-sm text-slate-400">
+                      {assessment.subject} · {assessment.kind} · {assessment.durationMinutes} min
+                    </p>
+                  </div>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                    assessment.active
+                      ? "bg-emerald-300/10 text-emerald-200"
+                      : "bg-slate-300/10 text-slate-300"
+                  }`}>
+                    {assessment.active ? "Active" : "Ended"}
+                  </span>
+                </div>
+                <p className="mt-4 text-sm text-cyan-200">
+                  {assessment.attempts.length} completed attempts · View scores →
+                </p>
+              </button>
+            ))}
           </div>
         ) : (
           <div className="mt-8 rounded-2xl border border-dashed border-white/15 bg-white/[0.04] p-12 text-center">
-            <h2 className="font-semibold text-white">No tests for this class</h2>
-            <p className="mt-2 text-sm text-slate-400">Tests assigned to this class will appear here.</p>
+            <h2 className="font-semibold text-white">No assessments for this class</h2>
+            <p className="mt-2 text-sm text-slate-400">
+              Assessments assigned to this class will appear here.
+            </p>
           </div>
         )}
       </div>
@@ -337,40 +257,56 @@ export default function TestsPage() {
 
   return (
     <div>
-      <div>
-        <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">Examinations</p>
-        <h1 className="mt-2 text-3xl font-semibold text-white">View tests</h1>
-        <p className="mt-2 text-slate-400">Select a class to review its tests and student performance.</p>
-      </div>
-      <div className="mt-8 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-        {classes.map((classGroup) => {
-          const testCount = testsByClass[classGroup.id]?.length ?? 0;
-          return (
-            <button
-              className="group rounded-2xl border border-white/10 bg-white/[0.05] p-5 text-left shadow-xl shadow-slate-950/10 transition hover:-translate-y-1 hover:border-cyan-300/40 hover:bg-cyan-300/[0.08]"
-              key={classGroup.id}
-              onClick={() => setSelectedClassId(classGroup.id)}
-              type="button"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.18em] text-cyan-300">
-                    Section {classGroup.section}
-                  </p>
-                  <h2 className="mt-2 text-xl font-semibold text-white">{classGroup.name}</h2>
+      <header>
+        <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">
+          Examinations
+        </p>
+        <h1 className="mt-2 text-3xl font-semibold text-white">View assessments</h1>
+        <p className="mt-2 text-slate-400">
+          Choose a class to review its assessments and student performance.
+        </p>
+      </header>
+      {classes.length ? (
+        <div className="mt-8 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+          {classes.map((classGroup) => {
+            const count = assessments.filter(
+              (assessment) => assessment.classId === classGroup.id,
+            ).length;
+            return (
+              <button
+                className="group rounded-2xl border border-white/10 bg-white/[0.05] p-5 text-left shadow-xl transition hover:-translate-y-1 hover:border-cyan-300/40 hover:bg-cyan-300/[0.08]"
+                key={classGroup.id}
+                onClick={() => setSelectedClassId(classGroup.id)}
+                type="button"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-[0.18em] text-cyan-300">
+                      Section {classGroup.section}
+                    </p>
+                    <h2 className="mt-2 text-xl font-semibold text-white">
+                      {classGroup.name}
+                    </h2>
+                  </div>
+                  <span className="rounded-full bg-cyan-300/10 px-2.5 py-1 text-xs font-semibold text-cyan-200">
+                    {count} {count === 1 ? "assessment" : "assessments"}
+                  </span>
                 </div>
-                <span className="rounded-full bg-cyan-300/10 px-2.5 py-1 text-xs font-semibold text-cyan-200">
-                  {testCount} {testCount === 1 ? "test" : "tests"}
-                </span>
-              </div>
-              <p className="mt-5 text-sm text-slate-400">{classGroup.subjects.join(" · ")}</p>
-              <p className="mt-4 text-sm font-semibold text-cyan-200 transition group-hover:text-white">
-                View class tests →
-              </p>
-            </button>
-          );
-        })}
-      </div>
+                <p className="mt-5 text-sm text-slate-400">
+                  {classGroup.subjects.join(" · ")}
+                </p>
+                <p className="mt-4 text-sm font-semibold text-cyan-200 transition group-hover:text-white">
+                  View class assessments →
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="mt-8 rounded-2xl border border-dashed border-white/15 bg-white/[0.04] p-8 text-center text-sm text-slate-400">
+          No classes are available in your school yet.
+        </p>
+      )}
     </div>
   );
 }

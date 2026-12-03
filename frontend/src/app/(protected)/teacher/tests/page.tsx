@@ -3,28 +3,16 @@
 import Link from "next/link";
 import { ErrorMessage, Field, Form, Formik } from "formik";
 import { useEffect, useState } from "react";
-import { useSession } from "next-auth/react";
 import * as Yup from "yup";
 
+import type { SchoolClass, SchoolTeacher } from "@/lib/school-admin-data";
 import {
-  classesStorageKey,
-  defaultClasses,
-  defaultTeachers,
-  normalizeTeachers,
-  readStoredData,
-  teachersStorageKey,
-  type SchoolClass,
-  type SchoolTeacher,
-} from "@/lib/school-admin-data";
-import {
-  teacherAssessmentsStorageKey,
-  teacherMcqsStorageKey,
   type TeacherAssessment,
-  type TeacherMcq,
 } from "@/lib/teacher-data";
 import { textField } from "@/lib/validation";
 import {
   deleteTeacherAssessment,
+  loadTeacherAssignmentContext,
   loadTeacherAssessments,
   saveTeacherAssessment,
 } from "./db-actions";
@@ -65,8 +53,7 @@ const emptyAssessment: AssessmentFormValues = {
 };
 
 export default function TeacherTestsPage() {
-  const { data: session } = useSession();
-  const [classes, setClasses] = useState<SchoolClass[]>(defaultClasses);
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [teacher, setTeacher] = useState<SchoolTeacher | null>(null);
   const [formValues, setFormValues] =
     useState<AssessmentFormValues>(emptyAssessment);
@@ -75,72 +62,40 @@ export default function TeacherTestsPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
 
   useEffect(() => {
-    const storedTeachers = normalizeTeachers(readStoredData(teachersStorageKey, defaultTeachers));
-    const currentTeacher = storedTeachers.find(
-      (item) =>
-        item.accountId === session?.user.id ||
-        item.email.toLowerCase() === session?.user.email?.toLowerCase(),
-    ) ?? null;
-    const storedAssessments = readStoredData<TeacherAssessment[]>(
-      teacherAssessmentsStorageKey,
-      [],
-    );
-    queueMicrotask(async () => {
-      setClasses(readStoredData(classesStorageKey, defaultClasses));
-      setTeacher(currentTeacher);
-      setFormValues((current) => ({
-        ...current,
-        classId: current.classId || currentTeacher?.classId || "",
-        subject: current.subject || currentTeacher?.subjects[0] || "",
-      }));
-      try {
-        const databaseResult = await loadTeacherAssessments();
-        const databaseAssessmentIds = new Set(
-          databaseResult.assessments.map((assessment) => assessment.id),
-        );
-        const legacyAssessments = storedAssessments.filter(
-          (assessment) => !databaseAssessmentIds.has(assessment.id),
-        );
-        const mergedAssessments = databaseResult.error
-          ? storedAssessments
-          : [...databaseResult.assessments, ...legacyAssessments];
-        setAssessments(mergedAssessments);
-
-        if (databaseResult.error) {
-          setNotice(databaseResult.error);
-        } else {
-          for (const assessment of legacyAssessments) {
-            const result = await saveTeacherAssessment({
-              ...assessment,
-              durationMinutes: assessment.durationMinutes ?? 45,
-              createdAt: assessment.createdAt || new Date().toISOString(),
-            });
-            if (result.error) {
-              setNotice(`Could not sync ${assessment.title}: ${result.error}`);
-              break;
-            }
-          }
-          window.localStorage.setItem(
-            teacherAssessmentsStorageKey,
-            JSON.stringify(mergedAssessments),
-          );
+    let active = true;
+    void Promise.all([loadTeacherAssignmentContext(), loadTeacherAssessments()])
+      .then(([contextResult, assessmentResult]) => {
+        if (!active) return;
+        if (contextResult.error || assessmentResult.error) {
+          setNotice(contextResult.error ?? assessmentResult.error ?? "Could not load teacher data.");
+          return;
         }
-      } catch (error) {
-        setNotice(
-          error instanceof Error
-            ? `Could not load or sync assessments: ${error.message}`
-            : "Could not load or sync assessments.",
-        );
-        setAssessments(storedAssessments);
-      }
-    });
-  }, [session?.user.email, session?.user.id]);
+        setTeacher(contextResult.teacher);
+        setClasses(contextResult.classes);
+        setAssessments(assessmentResult.assessments);
+        setFormValues((current) => ({
+          ...current,
+          classId: contextResult.teacher?.classId ?? "",
+          subject: contextResult.teacher?.subjects[0] ?? "",
+        }));
+      })
+      .catch((error: unknown) => {
+        console.error("Teacher assessment data could not be loaded:", error);
+        if (active) setNotice("Could not load teacher assessment data.");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const assignedClass = classes.find((item) => item.id === formValues.classId);
   const teacherAssessments = assessments.filter(
     (assessment) =>
-      !teacher ||
-      (assessment.classId === teacher.classId && teacher.subjects.includes(assessment.subject)),
+      Boolean(
+        teacher &&
+          assessment.classId === teacher.classId &&
+          teacher.subjects.includes(assessment.subject),
+      ),
   );
 
   const editAssessment = (assessment: TeacherAssessment) => {
@@ -157,24 +112,14 @@ export default function TeacherTestsPage() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const deleteAssessment = (assessment: TeacherAssessment) => {
-    const nextAssessments = assessments.filter((item) => item.id !== assessment.id);
-    const mcqs = readStoredData<TeacherMcq[]>(teacherMcqsStorageKey, []);
-    setAssessments(nextAssessments);
-    window.localStorage.setItem(teacherAssessmentsStorageKey, JSON.stringify(nextAssessments));
-    const savedAssessment = editingId
-      ? nextAssessments.find((assessment) => assessment.id === editingId)
-      : nextAssessments[nextAssessments.length - 1];
-    if (savedAssessment) {
-      void saveTeacherAssessment(savedAssessment).then((result) => {
-        if (result.error) setNotice(result.error);
-      });
+  const deleteAssessment = async (assessment: TeacherAssessment) => {
+    const result = await deleteTeacherAssessment({ id: assessment.id });
+    if (result.error) {
+      setNotice(result.error);
+      return;
     }
-    window.localStorage.setItem(
-      teacherMcqsStorageKey,
-      JSON.stringify(mcqs.filter((mcq) => mcq.assessmentId !== assessment.id)),
-    );
-    void deleteTeacherAssessment({ id: assessment.id });
+    const nextAssessments = assessments.filter((item) => item.id !== assessment.id);
+    setAssessments(nextAssessments);
     if (editingId === assessment.id) {
       setEditingId(null);
       setFormValues((current) => ({ ...current, title: "" }));
@@ -263,7 +208,6 @@ export default function TeacherTestsPage() {
           }
 
           setAssessments(nextAssessments);
-          window.localStorage.setItem(teacherAssessmentsStorageKey, JSON.stringify(nextAssessments));
           setFormValues({ ...values, title: "" });
           setEditingId(null);
           setNotice(`${editingId ? "Assessment updated" : `${values.kind === "test" ? "Test" : "Paper"} saved`}.`);

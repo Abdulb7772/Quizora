@@ -10,6 +10,7 @@ import { AccountModel } from "@backend/models/account.model";
 import { SchoolModel } from "@backend/models/school.model";
 import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db/mongodb";
+import { writeActivity } from "@/lib/server/activity-log";
 
 const profileSchema = z.object({
   schoolName: z.string().trim().min(2, "School name must be at least 2 characters.").max(120),
@@ -178,6 +179,10 @@ export async function saveSchoolProfile(input: FormData) {
     return { error: "Could not update the login email." };
   }
 
+  await writeActivity(session.user, {
+    action: "school_updated",
+    description: `Updated school profile for ${parsed.data.schoolName}`,
+  });
   refresh();
   return { error: null };
 }
@@ -213,7 +218,14 @@ export async function changeSchoolAdminPassword(input: unknown) {
     "school_admin",
   );
 
-  return updated ? { error: null } : { error: "Could not update your password. Try again." };
+  if (!updated) {
+    return { error: "Could not update your password. Try again." };
+  }
+  await writeActivity(session.user, {
+    action: "account_updated",
+    description: "Changed school admin account password",
+  });
+  return { error: null };
 }
 
 export async function removeSchoolLogo() {
@@ -267,6 +279,10 @@ export async function removeSchoolLogo() {
     return { error: "School profile could not be updated." };
   }
 
+  await writeActivity(session.user, {
+    action: "school_updated",
+    description: `Removed the logo from ${school.name}`,
+  });
   refresh();
   return { error: null };
 }

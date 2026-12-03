@@ -5,6 +5,12 @@ import { ObjectId } from "mongodb";
 
 import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db/mongodb";
+import {
+  loadTeacherAssignment,
+  teacherCanAccessAssessment,
+} from "@/lib/server/teacher-scope";
+import { AccountModel } from "@backend/models/account.model";
+import { SchoolAdminModel } from "@backend/models/school-admin.model";
 
 const assessmentSchema = z.object({
   id: z.string().min(1),
@@ -44,6 +50,48 @@ function calculateAssessmentScore(
   };
 }
 
+export async function loadTeacherAssignmentContext() {
+  const session = await auth();
+  if (session?.user.role !== "teacher" || !session.user.schoolId) {
+    return { error: "Unauthorized.", teacher: null, classes: [] };
+  }
+  if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
+    return { error: "Teacher assignments are unavailable without a database.", teacher: null, classes: [] };
+  }
+  const database = await getDatabase();
+  const [account, assignment, storedClasses] = await Promise.all([
+    new AccountModel(database).findById(session.user.id),
+    loadTeacherAssignment(database, session.user.id, session.user.schoolId),
+    new SchoolAdminModel(database).list("classes", session.user.schoolId),
+  ]);
+  if (!account || account.role !== "teacher" || !assignment) {
+    return { error: "Your class and subject assignment could not be found.", teacher: null, classes: [] };
+  }
+  const classGroup = storedClasses.find((item) => item.id === assignment.classId);
+  if (!classGroup) {
+    return { error: "Your assigned class could not be found in your school.", teacher: null, classes: [] };
+  }
+  return {
+    error: null,
+    teacher: {
+      id: account._id.toString(),
+      accountId: account._id.toString(),
+      name: account.name,
+      email: account.email,
+      classId: assignment.classId,
+      subjects: assignment.subjects,
+    },
+    classes: [{
+      id: assignment.classId,
+      name: String(classGroup.name ?? ""),
+      section: String(classGroup.section ?? ""),
+      subjects: Array.isArray(classGroup.subjects)
+        ? classGroup.subjects.map(String)
+        : [],
+    }],
+  };
+}
+
 export async function saveTeacherAssessment(input: unknown) {
   const session = await auth();
   if (session?.user.role !== "teacher" || !session.user.schoolId) {
@@ -56,15 +104,49 @@ export async function saveTeacherAssessment(input: unknown) {
   }
 
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
-    return { error: null };
+    return { error: "Assessments cannot be saved without a database." };
   }
 
   const database = await getDatabase();
+  const assignment = await loadTeacherAssignment(
+    database,
+    session.user.id,
+    session.user.schoolId,
+  );
+  if (
+    !assignment ||
+    parsed.data.classId !== assignment.classId ||
+    !assignment.subjects.some(
+      (subject) => subject.toLowerCase() === parsed.data.subject.toLowerCase(),
+    )
+  ) {
+    return { error: "This class or subject is not assigned to your account." };
+  }
+  const collection = database.collection("teacher_assessments");
+  await collection.createIndex(
+    { schoolId: 1, id: 1 },
+    { unique: true, name: "unique_assessment_per_school" },
+  );
+  const existingAssessment = await collection.findOne({
+    schoolId: session.user.schoolId,
+    id: parsed.data.id,
+  });
+  if (
+    existingAssessment &&
+    (existingAssessment.teacherId !== session.user.id ||
+      !teacherCanAccessAssessment(assignment, existingAssessment))
+  ) {
+    return { error: "This assessment cannot be updated from your current assignment." };
+  }
+  const canonicalSubject = assignment.subjects.find(
+    (subject) => subject.toLowerCase() === parsed.data.subject.toLowerCase(),
+  );
   await database.collection("teacher_assessments").updateOne(
     { id: parsed.data.id, schoolId: session.user.schoolId, teacherId: session.user.id },
     {
       $set: {
         ...parsed.data,
+        subject: canonicalSubject,
         schoolId: session.user.schoolId,
         teacherId: session.user.id,
         updatedAt: new Date(),
@@ -88,14 +170,29 @@ export async function deleteTeacherAssessment(input: unknown) {
   }
 
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
-    return { error: null };
+    return { error: "Assessments cannot be deleted without a database." };
   }
 
   const database = await getDatabase();
+  const assessment = await database.collection("teacher_assessments").findOne({
+    id: parsed.data.id,
+    schoolId: session.user.schoolId,
+    teacherId: session.user.id,
+  });
+  const assignment = await loadTeacherAssignment(
+    database,
+    session.user.id,
+    session.user.schoolId,
+  );
+  if (!teacherCanAccessAssessment(assignment, assessment)) {
+    return { error: "Assessment not found in your assigned classes." };
+  }
   await database.collection("teacher_assessments").deleteOne({
     id: parsed.data.id,
     schoolId: session.user.schoolId,
     teacherId: session.user.id,
+    classId: assignment?.classId,
+    subject: { $in: assignment?.subjects },
   });
   await database.collection("teacher_mcqs").deleteMany({
     assessmentId: parsed.data.id,
@@ -112,12 +209,25 @@ export async function loadTeacherAssessments() {
   }
 
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
-    return { error: null, assessments: [] };
+    return { error: "Assessments are unavailable without a database.", assessments: [] };
   }
 
   const database = await getDatabase();
+  const assignment = await loadTeacherAssignment(
+    database,
+    session.user.id,
+    session.user.schoolId,
+  );
+  if (!assignment) {
+    return { error: "Your class and subject assignment could not be found.", assessments: [] };
+  }
   const assessments = await database.collection("teacher_assessments").find(
-    { schoolId: session.user.schoolId, teacherId: session.user.id },
+    {
+      schoolId: session.user.schoolId,
+      teacherId: session.user.id,
+      classId: assignment.classId,
+      subject: { $in: assignment.subjects },
+    },
   ).sort({ createdAtDocument: -1 }).toArray();
   const assessmentIds = assessments.map((assessment) => String(assessment.id));
   const attemptCounts = assessmentIds.length
@@ -178,12 +288,22 @@ export async function activateTeacherAssessment(input: unknown) {
     teacherId: session.user.id,
   };
   const assessment = await database.collection("teacher_assessments").findOne(filter);
-  if (!assessment) {
-    return { error: "Assessment not found." };
+  const assignment = await loadTeacherAssignment(
+    database,
+    session.user.id,
+    session.user.schoolId,
+  );
+  if (!teacherCanAccessAssessment(assignment, assessment)) {
+    return { error: "Assessment not found in your assigned classes." };
   }
 
   await database.collection("teacher_assessments").updateMany(
-    { schoolId: session.user.schoolId, teacherId: session.user.id },
+    {
+      schoolId: session.user.schoolId,
+      teacherId: session.user.id,
+      classId: assignment?.classId,
+      subject: { $in: assignment?.subjects },
+    },
     { $set: { active: false } },
   );
   await database.collection("teacher_assessments").updateOne(
@@ -213,8 +333,13 @@ export async function endTeacherAssessment(input: unknown) {
     teacherId: session.user.id,
   };
   const assessment = await database.collection("teacher_assessments").findOne(assessmentFilter);
-  if (!assessment) {
-    return { error: "Assessment not found." };
+  const assignment = await loadTeacherAssignment(
+    database,
+    session.user.id,
+    session.user.schoolId,
+  );
+  if (!teacherCanAccessAssessment(assignment, assessment)) {
+    return { error: "Assessment not found in your assigned classes." };
   }
 
   const now = new Date();
@@ -278,8 +403,13 @@ export async function loadTeacherLiveAttempts(input: unknown) {
     schoolId: session.user.schoolId,
     teacherId: session.user.id,
   });
-  if (!assessment) {
-    return { error: "Assessment not found.", attempts: [] };
+  const assignment = await loadTeacherAssignment(
+    database,
+    session.user.id,
+    session.user.schoolId,
+  );
+  if (!teacherCanAccessAssessment(assignment, assessment)) {
+    return { error: "Assessment not found in your assigned classes.", attempts: [] };
   }
 
   const attempts = await database.collection("teacher_assessment_attempts").find({
@@ -406,8 +536,13 @@ export async function loadTeacherScoreReport(input: unknown) {
     schoolId: session.user.schoolId,
     teacherId: session.user.id,
   });
-  if (!assessment) {
-    return { error: "Assessment not found.", assessment: null, attempts: [] };
+  const assignment = await loadTeacherAssignment(
+    database,
+    session.user.id,
+    session.user.schoolId,
+  );
+  if (!assessment || !teacherCanAccessAssessment(assignment, assessment)) {
+    return { error: "Assessment not found in your assigned classes.", assessment: null, attempts: [] };
   }
 
   const attempts = await database.collection("teacher_assessment_attempts").find({
@@ -540,8 +675,13 @@ export async function restartTeacherAssessmentAttempt(input: unknown) {
     schoolId: session.user.schoolId,
     teacherId: session.user.id,
   });
-  if (!assessment) {
-    return { error: "You cannot restart this assessment." };
+  const assignment = await loadTeacherAssignment(
+    database,
+    session.user.id,
+    session.user.schoolId,
+  );
+  if (!teacherCanAccessAssessment(assignment, assessment)) {
+    return { error: "You cannot restart an assessment outside your assignment." };
   }
 
   const now = new Date();

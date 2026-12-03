@@ -173,26 +173,23 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       }
     },
     async signOut(message) {
-      const token = "token" in message ? message.token : null;
-      const user = "session" in message ? message.session?.user : null;
-      const actorId =
-        token && typeof token.sub === "string"
-          ? token.sub
-          : user && typeof user.id === "string"
-            ? user.id
-            : "";
-      const role = token?.role ?? user?.role;
-      if (!actorId || !role || !isRole(role)) {
+      // ponytail: JWT sessions only; database sessions carry no user on signOut.
+      if (!("token" in message) || !message.token) {
+        return;
+      }
+      const token = message.token;
+      const role = token.role;
+      if (typeof token.sub !== "string" || !isRole(role)) {
         return;
       }
       try {
         await writeActivity(
           {
-            id: actorId,
-            name: token?.name ?? user?.name,
-            email: token?.email ?? user?.email,
+            id: token.sub,
+            name: token.name,
+            email: token.email,
             role,
-            schoolId: token?.schoolId ?? user?.schoolId ?? null,
+            schoolId: typeof token.schoolId === "string" ? token.schoolId : null,
           },
           { action: "sign_out", description: "Signed out" },
         );

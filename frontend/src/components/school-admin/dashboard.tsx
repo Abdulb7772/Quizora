@@ -1,52 +1,30 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 
-import {
-  classesStorageKey,
-  defaultClasses,
-  defaultTeachers,
-  readStoredData,
-  teachersStorageKey,
-  type SchoolClass,
-  type SchoolTeacher,
-} from "@/lib/school-admin-data";
+import { loadSchoolAdminDashboardData } from "@/app/(protected)/school-admin/dashboard/actions";
+import { showError } from "@/lib/toast";
 
 type SubjectScore = {
+  name: string;
+  score: number | null;
+};
+
+type CompletedSubjectScore = {
   name: string;
   score: number;
 };
 
-function subscribeToStorage(onStoreChange: () => void) {
-  window.addEventListener("storage", onStoreChange);
-  window.addEventListener("quizora-school-data-changed", onStoreChange);
-  return () => {
-    window.removeEventListener("storage", onStoreChange);
-    window.removeEventListener("quizora-school-data-changed", onStoreChange);
-  };
-}
-
-function useStoredData<T>(key: string, fallback: T) {
-  return useSyncExternalStore(
-    subscribeToStorage,
-    () => JSON.stringify(readStoredData(key, fallback)),
-    () => JSON.stringify(fallback),
-  );
-}
-
-function scoreFor(classIndex: number, subjectIndex: number): number {
-  return 58 + ((classIndex + 1) * 11 + subjectIndex * 7) % 35;
-}
-
-function subjectScores(classGroup: SchoolClass, classIndex: number): SubjectScore[] {
-  return classGroup.subjects.map((name, subjectIndex) => ({
-    name,
-    score: scoreFor(classIndex, subjectIndex),
-  }));
-}
+type DashboardData = Awaited<ReturnType<typeof loadSchoolAdminDashboardData>>;
+type DashboardClass = DashboardData["classes"][number];
 
 function averageScore(scores: SubjectScore[]) {
-  return Math.round(scores.reduce((total, item) => total + item.score, 0) / scores.length);
+  const completedScores = scores.flatMap((item) =>
+    item.score === null ? [] : [item.score],
+  );
+  return completedScores.length
+    ? Math.round(completedScores.reduce((total, score) => total + score, 0) / completedScores.length)
+    : 0;
 }
 
 function ScoreLine({ score, label }: { score: number; label: string }) {
@@ -66,13 +44,13 @@ function ScoreLine({ score, label }: { score: number; label: string }) {
   );
 }
 
-function SubjectPie({ scores }: { scores: SubjectScore[] }) {
+function SubjectPie({ scores }: { scores: CompletedSubjectScore[] }) {
   const average = averageScore(scores);
-  const total = scores.reduce((sum, score) => sum + score.score, 0) || 1;
+  const total = scores.reduce((sum, score) => sum + (score.score ?? 0), 0) || 1;
   const colors = ["#67e8f9", "#818cf8", "#34d399", "#fbbf24", "#f472b6"];
   const segments = scores.reduce<{ start: number; values: string[] }>(
     (result, score, index) => {
-      const end = result.start + (score.score / total) * 360;
+      const end = result.start + ((score.score ?? 0) / total) * 360;
       return {
         start: end,
         values: [
@@ -98,8 +76,24 @@ function SubjectPie({ scores }: { scores: SubjectScore[] }) {
 }
 
 export function SchoolAdminDashboard() {
-  const classes = JSON.parse(useStoredData(classesStorageKey, defaultClasses)) as SchoolClass[];
-  const teachers = JSON.parse(useStoredData(teachersStorageKey, defaultTeachers)) as SchoolTeacher[];
+  const [classes, setClasses] = useState<DashboardClass[]>([]);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    void loadSchoolAdminDashboardData().then((result) => {
+      if (result.error) showError(result.error);
+      else setClasses(result.classes);
+      setLoaded(true);
+    }).catch((error: unknown) => {
+      console.error("School dashboard data could not be loaded:", error);
+      showError("School dashboard data could not be loaded.");
+      setLoaded(true);
+    });
+  }, []);
+
+  if (!loaded) {
+    return <div className="min-h-96" aria-hidden="true" />;
+  }
 
   return (
     <div className="space-y-8">
@@ -119,9 +113,13 @@ export function SchoolAdminDashboard() {
       </header>
 
       <section aria-label="Class performance" className="grid gap-5 lg:grid-cols-2">
-        {classes.length ? classes.map((classGroup, classIndex) => {
-          const scores = subjectScores(classGroup, classIndex);
-          const classTeachers = teachers.filter((teacher) => teacher.classId === classGroup.id);
+        {classes.length ? classes.map((classGroup) => {
+          const scores = classGroup.subjectScores;
+          const completedScores = scores.filter(
+            (score): score is SubjectScore & { score: number } =>
+              score.score !== null,
+          );
+          const classTeachers = classGroup.teachers;
 
           return (
             <article
@@ -136,32 +134,43 @@ export function SchoolAdminDashboard() {
                   <h2 className="mt-2 text-xl font-semibold text-white">{classGroup.name}</h2>
                 </div>
                 <span className="rounded-full bg-white/10 px-3 py-1 text-xs text-slate-300">
-                  {classTeachers.length} {classTeachers.length === 1 ? "teacher" : "teachers"}
+                  {classGroup.studentCount} students · {classTeachers.length}{" "}
+                  {classTeachers.length === 1 ? "teacher" : "teachers"}
                 </span>
               </div>
 
-              <div className="mt-6 flex items-center gap-6">
-                <SubjectPie scores={scores} />
-                <div className="min-w-0 flex-1 space-y-3">
-                  {scores.map((score) => (
-                    <ScoreLine key={score.name} label={score.name} score={score.score} />
-                  ))}
+              {completedScores.length ? (
+                <div className="mt-6 flex items-center gap-6">
+                  <SubjectPie scores={completedScores} />
+                  <div className="min-w-0 flex-1 space-y-3">
+                    {scores.map((score) => score.score === null ? (
+                      <p className="text-sm text-slate-500" key={score.name}>
+                        {score.name} · No completed scores
+                      </p>
+                    ) : (
+                      <ScoreLine key={score.name} label={score.name} score={score.score} />
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <p className="mt-6 rounded-xl border border-white/10 bg-slate-950/20 p-4 text-sm text-slate-400">
+                  No completed assessment scores for this class yet.
+                </p>
+              )}
 
               <div className="mt-7 border-t border-white/10 pt-5">
                 <div className="mb-3 flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-white">Class teachers</h3>
-                  <span className="text-xs text-slate-500">Student score</span>
                 </div>
                 {classTeachers.length ? (
-                  <div className="space-y-4">
-                    {classTeachers.map((teacher, teacherIndex) => (
-                      <ScoreLine
-                        key={teacher.id}
-                        label={`${teacher.name} · ${teacher.subjects.join(", ")}`}
-                        score={Math.min(98, 64 + classIndex * 8 + teacherIndex * 9)}
-                      />
+                  <div className="space-y-2">
+                    {classTeachers.map((teacher) => (
+                      <div className="rounded-lg border border-white/10 px-3 py-2" key={teacher.id}>
+                        <p className="font-medium text-white">{teacher.name}</p>
+                        <p className="mt-1 text-xs text-slate-400">
+                          {teacher.subjects.join(", ") || "No subjects assigned"}
+                        </p>
+                      </div>
                     ))}
                   </div>
                 ) : (

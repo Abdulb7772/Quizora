@@ -5,6 +5,7 @@ import { z } from "zod";
 import { SchoolAdminModel, type SchoolAdminEntity } from "@backend/models/school-admin.model";
 import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db/mongodb";
+import { writeActivity } from "@/lib/server/activity-log";
 
 const entitySchema = z.enum([
   "students",
@@ -43,7 +44,8 @@ const termSchema = z.object({
 });
 
 function stripMongoId(record: Record<string, unknown>) {
-  const { _id, ...safeRecord } = record;
+  const safeRecord = { ...record };
+  delete safeRecord._id;
   return safeRecord;
 }
 
@@ -135,11 +137,84 @@ export async function saveSchoolAdminRecord(input: unknown) {
     record = result.data;
   }
 
-  await new SchoolAdminModel(await getDatabase()).save(
+  const model = new SchoolAdminModel(await getDatabase());
+  const existingRecords = await model.list(parsed.data.entity, session.user.schoolId);
+  if (parsed.data.entity === "classes") {
+    if (
+      existingRecords.some(
+        (item) =>
+          item.id !== record.id &&
+          typeof item.name === "string" &&
+          typeof item.section === "string" &&
+          item.name.toLowerCase() === String(record.name).toLowerCase() &&
+          item.section.toLowerCase() === String(record.section).toLowerCase(),
+      )
+    ) {
+      return { error: "That class and section already exists." };
+    }
+    const savedClass = existingRecords.find((item) => item.id === record.id);
+    if (savedClass && Array.isArray(savedClass.subjects)) {
+      const currentSubjects = Array.isArray(record.subjects)
+        ? record.subjects.map(String)
+        : [];
+      const removedSubjects = savedClass.subjects
+        .map(String)
+        .filter((subject) => !currentSubjects.includes(subject));
+      if (removedSubjects.length) {
+        const database = await getDatabase();
+        const [assignedTeacher, relatedAssessment] = await Promise.all([
+          database.collection("users").findOne({
+            schoolId: session.user.schoolId,
+            role: "teacher",
+            classId: record.id,
+            subjects: { $in: removedSubjects },
+          }),
+          database.collection("teacher_assessments").findOne({
+            schoolId: session.user.schoolId,
+            classId: record.id,
+            subject: { $in: removedSubjects },
+          }),
+        ]);
+        if (assignedTeacher || relatedAssessment) {
+          return {
+            error: "Move teachers and assessments off removed subjects before updating this class.",
+          };
+        }
+      }
+    }
+  } else if (parsed.data.entity === "datesheets") {
+    if (
+      existingRecords.some(
+        (item) =>
+          item.id !== record.id &&
+          item.termId === record.termId &&
+          item.classId === record.classId &&
+          typeof item.subject === "string" &&
+          item.subject.toLowerCase() === String(record.subject).toLowerCase(),
+      )
+    ) {
+      return { error: "A subject can only appear once in a class datesheet." };
+    }
+  } else if (
+    existingRecords.some(
+      (item) =>
+        item.id !== record.id &&
+        typeof item.name === "string" &&
+        item.name.toLowerCase() === String(record.name).toLowerCase(),
+    )
+  ) {
+    return { error: "A term with this name already exists." };
+  }
+  const existing = existingRecords.some((item) => item.id === record.id);
+  await model.save(
     parsed.data.entity as SchoolAdminEntity,
     session.user.schoolId,
     record,
   );
+  await writeActivity(session.user, {
+    action: existing ? `${parsed.data.entity}_updated` : `${parsed.data.entity}_created`,
+    description: `${existing ? "Updated" : "Added"} ${parsed.data.entity.slice(0, -1)} ${String(record.name ?? record.subject ?? "")}`.trim(),
+  });
   return { error: null };
 }
 
@@ -196,6 +271,12 @@ export async function deleteSchoolAdminRecord(input: unknown) {
     parsed.data.id,
     session.user.schoolId,
   );
+  if (deleted) {
+    await writeActivity(session.user, {
+      action: `${parsed.data.entity}_deleted`,
+      description: `Deleted a ${parsed.data.entity.slice(0, -1)} record`,
+    });
+  }
   return deleted
     ? { error: null }
     : { error: "The school record was not found." };

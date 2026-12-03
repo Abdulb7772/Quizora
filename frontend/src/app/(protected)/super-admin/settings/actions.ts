@@ -9,6 +9,7 @@ import { AccountModel } from "@backend/models/account.model";
 import { PlatformSettingsModel } from "@backend/models/platform-settings.model";
 import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db/mongodb";
+import { writeActivity } from "@/lib/server/activity-log";
 
 const settingsSchema = z
   .object({
@@ -83,7 +84,7 @@ async function requireSuperAdmin() {
 }
 
 export async function savePlatformSettings(input: unknown) {
-  await requireSuperAdmin();
+  const session = await requireSuperAdmin();
 
   const parsed = settingsSchema.safeParse(input);
 
@@ -96,6 +97,10 @@ export async function savePlatformSettings(input: unknown) {
 
   const database = await getDatabase();
   await new PlatformSettingsModel(database).save(parsed.data);
+  await writeActivity(session.user, {
+    action: "platform_settings_updated",
+    description: "Updated platform settings",
+  });
   refresh();
 
   return { error: null };
@@ -158,5 +163,9 @@ export async function changeSuperAdminPassword(input: unknown) {
     return { error: "Could not update your password. Try again." };
   }
 
+  await writeActivity(session.user, {
+    action: "account_updated",
+    description: "Changed super admin account password",
+  });
   return { error: null };
 }

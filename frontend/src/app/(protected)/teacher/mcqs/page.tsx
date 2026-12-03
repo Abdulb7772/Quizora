@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { useSession } from "next-auth/react";
 import { ErrorMessage, Field, Form, Formik } from "formik";
 import { Document, HeadingLevel, Packer, Paragraph } from "docx";
 import mammoth from "mammoth";
@@ -14,23 +13,12 @@ import {
   loadTeacherMcqs,
   saveTeacherMcqs,
 } from "./db-actions";
-import { loadTeacherAssessments } from "../tests/db-actions";
 import {
-  classesStorageKey,
-  defaultClasses,
-  defaultTeachers,
-  normalizeTeachers,
-  readStoredData,
-  teachersStorageKey,
-  type SchoolClass,
-  type SchoolTeacher,
-} from "@/lib/school-admin-data";
-import {
-  teacherAssessmentsStorageKey,
-  teacherMcqsStorageKey,
-  type TeacherAssessment,
-  type TeacherMcq,
-} from "@/lib/teacher-data";
+  loadTeacherAssignmentContext,
+  loadTeacherAssessments,
+} from "../tests/db-actions";
+import type { SchoolClass, SchoolTeacher } from "@/lib/school-admin-data";
+import type { TeacherAssessment, TeacherMcq } from "@/lib/teacher-data";
 import { textField } from "@/lib/validation";
 
 const optionLabels = ["A", "B", "C", "D"];
@@ -131,8 +119,7 @@ function parseImportedMcqs(text: string): ImportedMcq[] {
 }
 
 export default function UploadedMcqsPage() {
-  const { data: session } = useSession();
-  const [classes, setClasses] = useState<SchoolClass[]>(defaultClasses);
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [teacher, setTeacher] = useState<SchoolTeacher | null>(null);
   const [assessments, setAssessments] = useState<TeacherAssessment[]>([]);
   const [mcqs, setMcqs] = useState<TeacherMcq[]>([]);
@@ -144,72 +131,40 @@ export default function UploadedMcqsPage() {
   const [uploadedFileUrl, setUploadedFileUrl] = useState("");
 
   useEffect(() => {
-    const storedTeachers = normalizeTeachers(readStoredData(teachersStorageKey, defaultTeachers));
-    const currentTeacher = storedTeachers.find(
-      (item) =>
-        item.accountId === session?.user.id ||
-        item.email.toLowerCase() === session?.user.email?.toLowerCase(),
-    ) ?? null;
-    const storedAssessments = readStoredData<TeacherAssessment[]>(teacherAssessmentsStorageKey, []);
-    queueMicrotask(async () => {
-      setClasses(readStoredData(classesStorageKey, defaultClasses));
-      setTeacher(currentTeacher);
-      setAssessments(storedAssessments);
-      setSelectedAssessmentId(storedAssessments[0]?.id ?? "");
-      const localMcqs = readStoredData<TeacherMcq[]>(teacherMcqsStorageKey, []);
-      try {
-        const [databaseResult, databaseAssessments] = await Promise.all([
-          loadTeacherMcqs(),
-          loadTeacherAssessments(),
-        ]);
-        if (databaseResult.error) {
-          setMcqs(localMcqs);
-          setNotice(databaseResult.error);
-          return;
-        }
-
-        const databaseMcqIds = new Set(databaseResult.mcqs.map((mcq) => mcq.id));
-        const mergedMcqs = [
-          ...databaseResult.mcqs,
-          ...localMcqs.filter((mcq) => !databaseMcqIds.has(mcq.id)),
-        ];
-        setMcqs(mergedMcqs);
-        window.localStorage.setItem(
-          teacherMcqsStorageKey,
-          JSON.stringify(mergedMcqs),
+    void Promise.all([
+      loadTeacherAssignmentContext(),
+      loadTeacherAssessments(),
+      loadTeacherMcqs(),
+    ]).then(([contextResult, assessmentResult, mcqResult]) => {
+      if (contextResult.error || assessmentResult.error || mcqResult.error) {
+        setNotice(
+          contextResult.error ??
+            assessmentResult.error ??
+            mcqResult.error ??
+            "Could not load teacher data.",
         );
-        if (databaseAssessments.error) {
-          setNotice(databaseAssessments.error);
-          return;
-        }
-
-        const ownedAssessmentIds = new Set(
-          databaseAssessments.assessments.map((assessment) => assessment.id),
-        );
-        const legacyMcqs = localMcqs.filter(
-          (mcq) =>
-            ownedAssessmentIds.has(mcq.assessmentId) &&
-            !databaseMcqIds.has(mcq.id),
-        );
-        if (legacyMcqs.length) {
-          const syncResult = await saveTeacherMcqs({ mcqs: legacyMcqs });
-          setNotice(
-            syncResult.error ??
-              `Synced ${legacyMcqs.length} saved question${legacyMcqs.length === 1 ? "" : "s"} to the database.`,
-          );
-        }
-      } catch (error) {
-        setNotice(error instanceof Error ? error.message : "Could not load or sync saved questions.");
+        return;
       }
+      setTeacher(contextResult.teacher);
+      setClasses(contextResult.classes);
+      setAssessments(assessmentResult.assessments);
+      setMcqs(mcqResult.mcqs);
+      setSelectedAssessmentId(assessmentResult.assessments[0]?.id ?? "");
+    }).catch((error: unknown) => {
+      console.error("Teacher MCQ data could not be loaded:", error);
+      setNotice("Could not load teacher MCQ data.");
     });
-  }, [session?.user.email, session?.user.id]);
+  }, []);
 
   const teacherAssessments = useMemo(
     () =>
       assessments.filter(
         (assessment) =>
-          !teacher ||
-          (assessment.classId === teacher.classId && teacher.subjects.includes(assessment.subject)),
+          Boolean(
+            teacher &&
+              assessment.classId === teacher.classId &&
+              teacher.subjects.includes(assessment.subject),
+          ),
       ),
     [assessments, teacher],
   );
@@ -217,7 +172,7 @@ export default function UploadedMcqsPage() {
   const selectedClass = classes.find((item) => item.id === selectedAssessment?.classId);
   const assignedMcqs = mcqs.filter((item) => item.assessmentId === selectedAssessmentId);
 
-  const saveMcq = (
+  const saveMcq = async (
     values: McqFormValues,
     helpers: { setStatus: (message: string) => void; setSubmitting: (value: boolean) => void },
   ) => {
@@ -242,20 +197,22 @@ export default function UploadedMcqsPage() {
             options: values.options.map((option) => option.trim()),
           },
         ];
-    setMcqs(nextMcqs);
-    window.localStorage.setItem(teacherMcqsStorageKey, JSON.stringify(nextMcqs));
-    void saveTeacherMcqs({
+    const result = await saveTeacherMcqs({
       mcqs: nextMcqs.filter((mcq) => mcq.assessmentId === selectedAssessment.id),
-    }).then((result) => {
-      if (result.error) setNotice(result.error);
     });
+    if (result.error) {
+      helpers.setStatus(result.error);
+      helpers.setSubmitting(false);
+      return;
+    }
+    setMcqs(nextMcqs);
     setMcqValues(emptyMcq);
     setEditingMcqId(null);
     setNotice(editingMcqId ? "MCQ updated." : "MCQ added to the selected test/paper.");
     helpers.setSubmitting(false);
   };
 
-  const addBulkMcqs = (
+  const addBulkMcqs = async (
     bulkText: string,
     helpers: { setStatus: (message: string) => void; setSubmitting: (value: boolean) => void; resetForm: () => void },
   ) => {
@@ -274,9 +231,13 @@ export default function UploadedMcqsPage() {
       options: rowOptions,
     }));
     const nextMcqs = [...mcqs, ...added];
+    const result = await saveTeacherMcqs({ mcqs: added });
+    if (result.error) {
+      helpers.setStatus(result.error);
+      helpers.setSubmitting(false);
+      return;
+    }
     setMcqs(nextMcqs);
-    window.localStorage.setItem(teacherMcqsStorageKey, JSON.stringify(nextMcqs));
-    void saveTeacherMcqs({ mcqs: added });
     helpers.resetForm();
     setNotice(`${added.length} MCQ${added.length === 1 ? "" : "s"} added.`);
     helpers.setSubmitting(false);
@@ -291,11 +252,14 @@ export default function UploadedMcqsPage() {
     setNotice("");
   };
 
-  const deleteMcq = (mcqId: string) => {
+  const deleteMcq = async (mcqId: string) => {
+    const result = await deleteTeacherMcq({ id: mcqId });
+    if (result.error) {
+      setNotice(result.error);
+      return;
+    }
     const nextMcqs = mcqs.filter((item) => item.id !== mcqId);
     setMcqs(nextMcqs);
-    window.localStorage.setItem(teacherMcqsStorageKey, JSON.stringify(nextMcqs));
-    void deleteTeacherMcq({ id: mcqId });
     if (editingMcqId === mcqId) {
       setEditingMcqId(null);
       setMcqValues(emptyMcq);
@@ -369,9 +333,12 @@ export default function UploadedMcqsPage() {
         assessmentId: selectedAssessment.id,
       }));
       const nextMcqs = [...mcqs, ...added];
+      const result = await saveTeacherMcqs({ mcqs: added });
+      if (result.error) {
+        setNotice(result.error);
+        return;
+      }
       setMcqs(nextMcqs);
-      window.localStorage.setItem(teacherMcqsStorageKey, JSON.stringify(nextMcqs));
-      void saveTeacherMcqs({ mcqs: added });
       setNotice(`${added.length} MCQ${added.length === 1 ? "" : "s"} imported successfully.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "The file could not be imported.");

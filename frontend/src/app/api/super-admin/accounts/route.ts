@@ -6,6 +6,7 @@ import { z } from "zod";
 import { auth } from "@/auth";
 import { AccountModel } from "@backend/models/account.model";
 import { getDatabase } from "@/lib/db/mongodb";
+import { writeActivity } from "@/lib/server/activity-log";
 
 const createAccountSchema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -35,11 +36,12 @@ const updateAccountSchema = z.object({
 
 async function requireSuperAdmin() {
   const session = await auth();
-  return session?.user?.role === "super_admin";
+  return session?.user?.role === "super_admin" ? session.user : null;
 }
 
 export async function POST(request: Request) {
-  if (!(await requireSuperAdmin())) {
+  const actor = await requireSuperAdmin();
+  if (!actor) {
     return NextResponse.json({ error: "Super Admin access required" }, { status: 403 });
   }
 
@@ -63,6 +65,10 @@ export async function POST(request: Request) {
       isVerified: false,
     });
 
+    await writeActivity(actor, {
+      action: "account_created",
+      description: `Created ${account.role.replace("_", " ")} account for ${account.name}`,
+    });
     return NextResponse.json({
       account: {
         id: account._id.toString(),
@@ -85,7 +91,8 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  if (!(await requireSuperAdmin())) {
+  const actor = await requireSuperAdmin();
+  if (!actor) {
     return NextResponse.json({ error: "Super Admin access required" }, { status: 403 });
   }
 
@@ -102,6 +109,10 @@ export async function PATCH(request: Request) {
         return NextResponse.json({ error: "Account was not found" }, { status: 404 });
       }
 
+      await writeActivity(actor, {
+        action: status.isActive ? "account_activated" : "account_deactivated",
+        description: `${status.isActive ? "Activated" : "Deactivated"} an account`,
+      });
       return NextResponse.json({ isActive: status.isActive });
     }
 
@@ -134,6 +145,10 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "Account was not found" }, { status: 404 });
     }
 
+    await writeActivity(actor, {
+      action: "account_updated",
+      description: `Updated ${updated.role.replace("_", " ")} account for ${updated.name}`,
+    });
     return NextResponse.json({
       account: {
         id: updated._id.toString(),
@@ -156,18 +171,26 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  if (!(await requireSuperAdmin())) {
+  const actor = await requireSuperAdmin();
+  if (!actor) {
     return NextResponse.json({ error: "Super Admin access required" }, { status: 403 });
   }
 
   try {
     const input = deleteSchema.parse(await request.json());
+    const account = await new AccountModel(await getDatabase()).findById(input.id);
     const deleted = await new AccountModel(await getDatabase()).delete(input.id);
 
     if (!deleted) {
       return NextResponse.json({ error: "Account was not found or cannot be deleted" }, { status: 404 });
     }
 
+    if (account) {
+      await writeActivity(actor, {
+        action: "account_deleted",
+        description: `Deleted ${account.role.replace("_", " ")} account for ${account.name}`,
+      });
+    }
     return NextResponse.json({ deleted: true });
   } catch (error) {
     if (error instanceof z.ZodError) {

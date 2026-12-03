@@ -1,21 +1,21 @@
 "use client";
 
 import { ErrorMessage, Field, Form, Formik } from "formik";
-import { useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import * as Yup from "yup";
 
-import { saveTeacherAccount } from "@/app/(protected)/school-admin/teachers/actions";
 import {
-  classesStorageKey,
-  defaultClasses,
-  defaultTeachers,
-  normalizeTeachers,
-  readStoredData,
-  teachersStorageKey,
+  deleteSchoolTeacher,
+  loadSchoolAdminTeachers,
+  saveTeacherAccount,
+} from "@/app/(protected)/school-admin/teachers/actions";
+import { loadSchoolAdminRecords } from "@/app/(protected)/school-admin/data-actions";
+import {
   type SchoolClass,
   type SchoolTeacher,
 } from "@/lib/school-admin-data";
+import { showError } from "@/lib/toast";
 import {
   emailField,
   nameField,
@@ -66,15 +66,39 @@ function makeTeacherSchema(editing: boolean, classGroups: SchoolClass[]) {
 }
 
 export default function TeachersPage() {
-  const [teachers, setTeachers] = useState<SchoolTeacher[]>(() =>
-    normalizeTeachers(readStoredData(teachersStorageKey, defaultTeachers)),
-  );
-  const [classGroups] = useState<SchoolClass[]>(() =>
-    readStoredData(classesStorageKey, defaultClasses),
-  );
+  const [teachers, setTeachers] = useState<SchoolTeacher[]>([]);
+  const [classGroups, setClassGroups] = useState<SchoolClass[]>([]);
+  const [hydrated, setHydrated] = useState(false);
   const [editingTeacherId, setEditingTeacherId] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<TeacherFormValues | null>(null);
-  const nextTeacherId = useRef(1);
+
+  useEffect(() => {
+    void Promise.all([
+      loadSchoolAdminTeachers(),
+      loadSchoolAdminRecords({ entity: "classes" }),
+    ]).then(([teacherResult, classResult]) => {
+      if (teacherResult.error) showError(teacherResult.error);
+      else setTeachers(teacherResult.teachers);
+      if (classResult.error) showError(classResult.error);
+      else {
+        setClassGroups(
+          classResult.records.map((record) => ({
+            id: String(record.id),
+            name: String(record.name ?? ""),
+            section: String(record.section ?? ""),
+            subjects: Array.isArray(record.subjects)
+              ? record.subjects.map(String)
+              : [],
+          })),
+        );
+      }
+      setHydrated(true);
+    }).catch((error: unknown) => {
+      console.error("School teacher data could not be loaded:", error);
+      showError("School teacher data could not be loaded.");
+      setHydrated(true);
+    });
+  }, []);
 
   const openNewTeacherForm = () => {
     setEditingTeacherId(null);
@@ -102,11 +126,19 @@ export default function TeachersPage() {
     setFormValues(null);
   };
 
-  const deleteTeacher = (teacherId: string) => {
+  const deleteTeacher = async (teacherId: string) => {
+    const result = await deleteSchoolTeacher({ accountId: teacherId });
+    if (result.error) {
+      showError(result.error);
+      return;
+    }
     const nextTeachers = teachers.filter((teacher) => teacher.id !== teacherId);
     setTeachers(nextTeachers);
-    window.localStorage.setItem(teachersStorageKey, JSON.stringify(nextTeachers));
   };
+
+  if (!hydrated) {
+    return <div className="min-h-96" aria-hidden="true" />;
+  }
 
   return (
     <div>
@@ -264,6 +296,8 @@ export default function TeachersPage() {
                 accountId: existingTeacher?.accountId,
                 name: cleanName,
                 email: cleanEmail,
+                classId: values.classId,
+                subjects: cleanSubjects,
                 ...(cleanPassword ? { password: cleanPassword } : {}),
               });
               if (accountResult.error) {
@@ -273,7 +307,7 @@ export default function TeachersPage() {
               }
 
               const nextTeacher: SchoolTeacher = {
-                id: editingTeacherId ?? `teacher-new-${nextTeacherId.current++}`,
+                id: accountResult.id ?? existingTeacher?.id ?? "",
                 accountId: accountResult.id ?? existingTeacher?.accountId,
                 name: cleanName,
                 email: cleanEmail,
@@ -288,10 +322,6 @@ export default function TeachersPage() {
                   )
                 : [...teachers, nextTeacher];
               setTeachers(nextTeachers);
-              window.localStorage.setItem(
-                teachersStorageKey,
-                JSON.stringify(nextTeachers),
-              );
               setSubmitting(false);
               setFormValues(null);
             }}

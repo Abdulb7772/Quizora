@@ -5,17 +5,18 @@ import { useEffect, useMemo, useState } from "react";
 import * as Yup from "yup";
 
 import {
-  classesStorageKey,
-  datesheetsStorageKey,
-  defaultClasses,
-  readStoredData,
-  type DatesheetEntry,
   type SchoolClass,
+  type DatesheetEntry,
   type SchoolTerm,
-  studentsStorageKey,
   type SchoolStudent,
-  termsStorageKey,
 } from "@/lib/school-admin-data";
+import {
+  deleteSchoolAdminRecord,
+  loadSchoolAdminRecords,
+  saveSchoolAdminRecord,
+} from "@/app/(protected)/school-admin/data-actions";
+import { loadSchoolAdminStudents } from "@/app/(protected)/school-admin/students/actions";
+import { showError } from "@/lib/toast";
 import { textField } from "@/lib/validation";
 
 const fieldClass =
@@ -116,9 +117,10 @@ function formatDay(value: string) {
 }
 
 export default function DatesheetPage() {
-  const [classes, setClasses] = useState<SchoolClass[]>(defaultClasses);
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [entries, setEntries] = useState<DatesheetEntry[]>([]);
   const [terms, setTerms] = useState<SchoolTerm[]>([]);
+  const [students, setStudents] = useState<SchoolStudent[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [selectedTermId, setSelectedTermId] = useState("");
   const [termFormValues, setTermFormValues] = useState<TermFormValues | null>(
@@ -132,31 +134,59 @@ export default function DatesheetPage() {
   const [seatingPlan, setSeatingPlan] = useState<
     Array<SchoolStudent & { room: number; seat: number }>
   >([]);
-  const students = readStoredData<SchoolStudent[]>(studentsStorageKey, []);
-
   useEffect(() => {
-    queueMicrotask(() => {
-      setClasses(readStoredData(classesStorageKey, defaultClasses));
-      setEntries(readStoredData(datesheetsStorageKey, []));
+    void Promise.all([
+      loadSchoolAdminRecords({ entity: "classes" }),
+      loadSchoolAdminRecords({ entity: "datesheets" }),
+      loadSchoolAdminRecords({ entity: "terms" }),
+      loadSchoolAdminStudents(),
+    ]).then(([classResult, entryResult, termResult, studentResult]) => {
+      for (const result of [classResult, entryResult, termResult, studentResult]) {
+        if (result.error) showError(result.error);
+      }
+      setClasses(
+        classResult.records.map((record) => ({
+          id: String(record.id),
+          name: String(record.name ?? ""),
+          section: String(record.section ?? ""),
+          subjects: Array.isArray(record.subjects)
+            ? record.subjects.map(String)
+            : [],
+        })),
+      );
+      setEntries(
+        entryResult.records.map((record) => ({
+          id: String(record.id),
+          termId: String(record.termId ?? ""),
+          classId: String(record.classId ?? ""),
+          date: String(record.date ?? ""),
+          subject: String(record.subject ?? ""),
+          startTime: String(record.startTime ?? ""),
+          endTime: String(record.endTime ?? ""),
+        })),
+      );
       setTerms(
-        readStoredData<SchoolTerm[]>(termsStorageKey, []).map((term) => ({
-          ...term,
-          active: term.active !== false,
+        termResult.records.map((record) => ({
+          id: String(record.id),
+          name: String(record.name ?? ""),
+          startDate: String(record.startDate ?? ""),
+          endDate: String(record.endDate ?? ""),
+          active: record.active !== false,
+        })),
+      );
+      setStudents(
+        studentResult.students.map((student) => ({
+          ...student,
+          portalPassword: "",
         })),
       );
       setHydrated(true);
+    }).catch((error: unknown) => {
+      console.error("School datesheet data could not be loaded:", error);
+      showError("School datesheet data could not be loaded.");
+      setHydrated(true);
     });
   }, []);
-
-  const persist = (next: DatesheetEntry[]) => {
-    setEntries(next);
-    window.localStorage.setItem(datesheetsStorageKey, JSON.stringify(next));
-  };
-
-  const persistTerms = (next: SchoolTerm[]) => {
-    setTerms(next);
-    window.localStorage.setItem(termsStorageKey, JSON.stringify(next));
-  };
 
   const selectedTerm = terms.find((term) => term.id === selectedTermId);
   const termEntries = entries.filter((entry) => entry.termId === selectedTermId);
@@ -173,12 +203,16 @@ export default function DatesheetPage() {
     setTermFormValues({ name: "", startDate: "", endDate: "" });
   };
 
-  const toggleTerm = (termId: string) => {
-    persistTerms(
-      terms.map((term) =>
-        term.id === termId ? { ...term, active: !term.active } : term,
-      ),
-    );
+  const toggleTerm = async (termId: string) => {
+    const term = terms.find((item) => item.id === termId);
+    if (!term) return;
+    const nextTerm = { ...term, active: !term.active };
+    const result = await saveSchoolAdminRecord({ entity: "terms", record: nextTerm });
+    if (result.error) {
+      showError(result.error);
+      return;
+    }
+    setTerms(terms.map((item) => item.id === termId ? nextTerm : item));
   };
 
   const openNew = (targetClassId = "") => {
@@ -203,8 +237,14 @@ export default function DatesheetPage() {
     });
   };
 
-  const removeEntry = (id: string) =>
-    persist(entries.filter((entry) => entry.id !== id));
+  const removeEntry = async (id: string) => {
+    const result = await deleteSchoolAdminRecord({ entity: "datesheets", id });
+    if (result.error) {
+      showError(result.error);
+      return;
+    }
+    setEntries(entries.filter((entry) => entry.id !== id));
+  };
 
   const downloadSeatingPlan = () => {
     if (!seatingPlan.length) return;
@@ -376,7 +416,7 @@ export default function DatesheetPage() {
           <Formik<TermFormValues>
             initialValues={termFormValues}
             validationSchema={termSchema}
-            onSubmit={(values, { setStatus, setSubmitting }) => {
+            onSubmit={async (values, { setStatus, setSubmitting }) => {
               const cleanName = values.name.trim();
 
               if (
@@ -397,7 +437,13 @@ export default function DatesheetPage() {
                 endDate: values.endDate,
                 active: true,
               };
-              persistTerms([...terms, term]);
+              const result = await saveSchoolAdminRecord({ entity: "terms", record: term });
+              if (result.error) {
+                setStatus(result.error);
+                setSubmitting(false);
+                return;
+              }
+              setTerms([...terms, term]);
               setSelectedTermId(term.id);
               setSelectedClassId("all");
               setSubmitting(false);
@@ -506,7 +552,7 @@ export default function DatesheetPage() {
           <Formik<PaperFormValues>
             initialValues={paperFormValues}
             validationSchema={paperSchema}
-            onSubmit={(values, { setStatus, setSubmitting }) => {
+            onSubmit={async (values, { setStatus, setSubmitting }) => {
               if (!selectedTermId) {
                 setStatus("Create and select a term before adding papers.");
                 setSubmitting(false);
@@ -537,7 +583,16 @@ export default function DatesheetPage() {
                 startTime: values.startTime,
                 endTime: values.endTime,
               };
-              persist(
+              const result = await saveSchoolAdminRecord({
+                entity: "datesheets",
+                record: nextEntry,
+              });
+              if (result.error) {
+                setStatus(result.error);
+                setSubmitting(false);
+                return;
+              }
+              setEntries(
                 editingId
                   ? entries.map((entry) =>
                       entry.id === editingId ? nextEntry : entry,

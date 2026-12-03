@@ -3,23 +3,17 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import type { SchoolClass } from "@/lib/school-admin-data";
 import {
-  defaultClasses,
-  readStoredData,
-  classesStorageKey,
-  type SchoolClass,
-} from "@/lib/school-admin-data";
-import {
-  teacherAssessmentsStorageKey,
   type TeacherAssessment,
 } from "@/lib/teacher-data";
 import {
   activateTeacherAssessment,
   endTeacherAssessment,
   loadTeacherLiveAttempts,
+  loadTeacherAssignmentContext,
   loadTeacherAssessments,
   restartTeacherAssessmentAttempt,
-  saveTeacherAssessment,
 } from "./tests/db-actions";
 
 type LiveAttempt = {
@@ -50,7 +44,7 @@ function formatCoordinate(value: number, positive: string, negative: string) {
 }
 
 export default function TeacherDashboardPage() {
-  const [classes, setClasses] = useState<SchoolClass[]>(defaultClasses);
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [assessments, setAssessments] = useState<TeacherAssessment[]>([]);
   const [attemptsByAssessment, setAttemptsByAssessment] = useState<Record<string, LiveAttempt[]>>({});
   const [selectedClassId, setSelectedClassId] = useState("all");
@@ -90,53 +84,17 @@ export default function TeacherDashboardPage() {
     let cancelled = false;
     const loadAssessments = async () => {
       try {
-        setClasses(readStoredData(classesStorageKey, defaultClasses));
-        const localAssessments = readStoredData<TeacherAssessment[]>(
-          teacherAssessmentsStorageKey,
-          [],
-        );
-        let result = await loadTeacherAssessments();
+        const [contextResult, assessmentResult] = await Promise.all([
+          loadTeacherAssignmentContext(),
+          loadTeacherAssessments(),
+        ]);
         if (cancelled) return;
-        if (result.error) {
-          setError(result.error);
-          setAssessments(localAssessments);
+        if (contextResult.error || assessmentResult.error) {
+          setError(contextResult.error ?? assessmentResult.error ?? "Could not load teacher data.");
           return;
         }
-
-        const persistedIds = new Set(result.assessments.map((assessment) => assessment.id));
-        const localOnlyAssessments = localAssessments.filter(
-          (assessment) => !persistedIds.has(assessment.id),
-        );
-        for (const assessment of localOnlyAssessments) {
-          const saveResult = await saveTeacherAssessment({
-            ...assessment,
-            durationMinutes: assessment.durationMinutes ?? 45,
-            createdAt: assessment.createdAt || new Date().toISOString(),
-          });
-          if (saveResult.error) {
-            setError(`Could not sync ${assessment.title}: ${saveResult.error}`);
-            break;
-          }
-        }
-        if (localOnlyAssessments.length) {
-          result = await loadTeacherAssessments();
-          if (result.error) {
-            setError(result.error);
-            setAssessments(localAssessments);
-            return;
-          }
-        }
-
-        const nextAssessments = result.assessments.length
-          ? result.assessments
-          : localAssessments;
-        setAssessments(nextAssessments);
-        if (result.assessments.length) {
-          window.localStorage.setItem(
-            teacherAssessmentsStorageKey,
-            JSON.stringify(result.assessments),
-          );
-        }
+        setClasses(contextResult.classes);
+        setAssessments(assessmentResult.assessments);
       } catch (loadError) {
         if (!cancelled) {
           setError(
@@ -231,10 +189,6 @@ export default function TeacherDashboardPage() {
         return;
       }
       setAssessments(loaded.assessments);
-      window.localStorage.setItem(
-        teacherAssessmentsStorageKey,
-        JSON.stringify(loaded.assessments),
-      );
       setError("");
     } catch (activateError) {
       setError(
@@ -262,10 +216,6 @@ export default function TeacherDashboardPage() {
         return;
       }
       setAssessments(loaded.assessments);
-      window.localStorage.setItem(
-        teacherAssessmentsStorageKey,
-        JSON.stringify(loaded.assessments),
-      );
       setError("");
     } catch (endError) {
       setError(

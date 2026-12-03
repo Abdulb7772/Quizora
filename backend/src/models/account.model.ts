@@ -1,4 +1,5 @@
 import type { Db, WithId } from "mongodb";
+import { ObjectId } from "mongodb";
 
 import type { StoredUser, UserRecord, UserRole } from "./user.model";
 
@@ -144,6 +145,23 @@ export class AccountModel {
     return result.deletedCount === 1;
   }
 
+  async deleteForSchool(
+    id: string,
+    schoolId: string,
+    role: "teacher" | "student",
+  ): Promise<boolean> {
+    const { ObjectId } = await import("mongodb");
+    if (!ObjectId.isValid(id)) {
+      return false;
+    }
+    const result = await this.database.collection<UserRecord>("users").deleteOne({
+      _id: new ObjectId(id),
+      schoolId,
+      role,
+    });
+    return result.deletedCount === 1;
+  }
+
   async updateManagedAccount(
     id: string,
     account: {
@@ -155,15 +173,19 @@ export class AccountModel {
       classId?: string;
       subjects?: string[];
     },
+    scopeSchoolId?: string,
+    expectedRole?: Exclude<AccountRecord["role"], "super_admin">,
   ): Promise<StoredAccount | null> {
-    const { ObjectId } = await import("mongodb");
-
     if (!ObjectId.isValid(id)) {
       return null;
     }
 
     const result = await this.database.collection<UserRecord>("users").findOneAndUpdate(
-      { _id: new ObjectId(id), role: { $ne: "super_admin" } },
+      {
+        _id: new ObjectId(id),
+        role: expectedRole ?? { $ne: "super_admin" },
+        ...(scopeSchoolId ? { schoolId: scopeSchoolId } : {}),
+      },
       {
         $set: {
           name: account.name,
