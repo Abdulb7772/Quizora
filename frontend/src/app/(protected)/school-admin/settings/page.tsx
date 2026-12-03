@@ -29,11 +29,12 @@ export default async function SchoolAdminSettingsPage() {
   return (
     <div className="space-y-8">
       <SectionHeader
-        description="Update your school identity, public contact details, login email, and password."
+        description="Update your profile name, school identity, public contact details, login email, and password."
         eyebrow="Workspace / Settings"
         title="School profile"
       />
       <SchoolProfileForm
+        adminName={account?.name ?? session?.user.name ?? ""}
         contactPhone={school?.contactPhone ?? ""}
         dataNotice={
           hasDatabaseConfig

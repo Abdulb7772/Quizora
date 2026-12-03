@@ -162,10 +162,16 @@ export async function saveSchoolAdminRecord(input: unknown) {
         .filter((subject) => !currentSubjects.includes(subject));
       if (removedSubjects.length) {
         const database = await getDatabase();
-        const [assignedTeacher, relatedAssessment] = await Promise.all([
+        const [assignedTeacher, assignedStudent, relatedAssessment] = await Promise.all([
           database.collection("users").findOne({
             schoolId: session.user.schoolId,
             role: "teacher",
+            classId: record.id,
+            subjects: { $in: removedSubjects },
+          }),
+          database.collection("users").findOne({
+            schoolId: session.user.schoolId,
+            role: "student",
             classId: record.id,
             subjects: { $in: removedSubjects },
           }),
@@ -175,9 +181,9 @@ export async function saveSchoolAdminRecord(input: unknown) {
             subject: { $in: removedSubjects },
           }),
         ]);
-        if (assignedTeacher || relatedAssessment) {
+        if (assignedTeacher || assignedStudent || relatedAssessment) {
           return {
-            error: "Move teachers and assessments off removed subjects before updating this class.",
+            error: "Move teachers, students, and assessments off removed subjects before updating this class.",
           };
         }
       }

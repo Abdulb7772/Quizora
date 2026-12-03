@@ -17,6 +17,10 @@ const studentSchema = z.object({
   email: z.string().trim().email(),
   rollNumber: z.string().trim().min(1).max(30),
   classId: z.string().trim().min(1).max(80),
+  subjects: z.array(z.string().trim().min(1).max(60)).min(1).max(40)
+    .refine((subjects) => new Set(subjects).size === subjects.length, {
+      message: "Choose each subject only once.",
+    }),
   password: z.string().min(8).max(128).optional(),
   profileImageUrl: z.string().url().optional(),
 });
@@ -45,8 +49,15 @@ export async function saveStudentAccount(input: unknown) {
     "classes",
     session.user.schoolId,
   );
-  if (!classes.some((classGroup) => classGroup.id === parsed.data.classId)) {
+  const studentClass = classes.find((classGroup) => classGroup.id === parsed.data.classId);
+  if (!studentClass) {
     return { error: "Choose a class belonging to your school.", id: null };
+  }
+  if (
+    !Array.isArray(studentClass.subjects) ||
+    parsed.data.subjects.some((subject) => !studentClass.subjects.includes(subject))
+  ) {
+    return { error: "Choose subjects assigned to this student's class.", id: null };
   }
 
   const existingRoll = await accounts.findByEmail(parsed.data.email);
@@ -81,6 +92,7 @@ export async function saveStudentAccount(input: unknown) {
         email: parsed.data.email,
         rollNumber: parsed.data.rollNumber,
         classId: parsed.data.classId,
+        subjects: parsed.data.subjects,
         ...(passwordHash ? { passwordHash } : {}),
         ...(parsed.data.profileImageUrl
           ? { profileImageUrl: parsed.data.profileImageUrl }
@@ -105,6 +117,7 @@ export async function saveStudentAccount(input: unknown) {
     schoolId: session.user.schoolId,
     rollNumber: parsed.data.rollNumber.toUpperCase(),
     classId: parsed.data.classId,
+    subjects: parsed.data.subjects,
     isActive: true,
     isVerified: true,
     ...(parsed.data.profileImageUrl
@@ -133,15 +146,55 @@ export async function loadSchoolAdminStudents() {
   );
   return {
     error: null,
-    students: students.map((student) => ({
+    students: students.filter((student) => student.isActive).map((student) => ({
       id: student._id.toString(),
       name: student.name,
       email: student.email,
       rollNumber: student.rollNumber ?? "",
       classId: student.classId ?? "",
+      subjects: student.subjects ?? [],
       profileImageUrl: student.profileImageUrl ?? null,
     })),
   };
+}
+
+export async function deleteSchoolStudent(input: unknown) {
+  const session = await auth();
+  if (session?.user.role !== "school_admin" || !session.user.schoolId) {
+    return { error: "Unauthorized." };
+  }
+  const parsed = z.object({ accountId: z.string().trim().regex(/^[a-f\d]{24}$/i) }).safeParse(input);
+  if (!parsed.success) {
+    return { error: "Invalid student account." };
+  }
+  if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
+    return { error: "Student accounts cannot be deleted without a database." };
+  }
+
+  const database = await getDatabase();
+  const accounts = new AccountModel(database);
+  const student = await accounts.findById(parsed.data.accountId);
+  if (
+    !student ||
+    student.role !== "student" ||
+    student.schoolId !== session.user.schoolId ||
+    !student.isActive
+  ) {
+    return { error: "Student not found in your school." };
+  }
+
+  const deactivated = await accounts.deactivateStudentForSchool(
+    parsed.data.accountId,
+    session.user.schoolId,
+  );
+  if (!deactivated) {
+    return { error: "Student could not be deleted." };
+  }
+  await writeActivity(session.user, {
+    action: "student_deleted",
+    description: `Removed student ${student.name}`,
+  });
+  return { error: null };
 }
 
 function isUploadedStudentPhoto(url: string, schoolId: string) {

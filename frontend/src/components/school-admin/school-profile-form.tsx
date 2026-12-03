@@ -23,6 +23,7 @@ const buttonClass =
   "inline-flex h-11 items-center justify-center rounded-xl bg-gradient-to-r from-sky-500 to-cyan-400 px-5 text-sm font-semibold text-white shadow-lg shadow-sky-500/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60";
 
 const profileSchema = Yup.object({
+  adminName: textField("Your name", 120, 2),
   schoolName: textField("School name", 120, 2),
   contactPhone: Yup.string()
     .trim()
@@ -61,6 +62,7 @@ const passwordSchema = Yup.object({
 });
 
 type ProfileValues = {
+  adminName: string;
   schoolName: string;
   contactPhone: string;
   publicEmail: string;
@@ -111,6 +113,7 @@ function TextField({
 }
 
 export function SchoolProfileForm({
+  adminName,
   schoolName,
   contactPhone,
   publicEmail,
@@ -119,6 +122,7 @@ export function SchoolProfileForm({
   hasSavedLogo,
   dataNotice,
 }: {
+  adminName: string;
   schoolName: string;
   contactPhone: string;
   publicEmail: string;
@@ -171,6 +175,7 @@ export function SchoolProfileForm({
       ) : null}
       <Formik<ProfileValues>
         initialValues={{
+          adminName,
           schoolName,
           contactPhone,
           publicEmail,
@@ -180,6 +185,7 @@ export function SchoolProfileForm({
         validationSchema={profileSchema}
         onSubmit={async (values, { setSubmitting, setFieldValue }) => {
           const data = new FormData();
+          data.set("adminName", values.adminName.trim());
           data.set("schoolName", values.schoolName.trim());
           data.set("contactPhone", values.contactPhone.trim());
           data.set("publicEmail", values.publicEmail.trim());
@@ -207,10 +213,15 @@ export function SchoolProfileForm({
           <Form className="rounded-2xl border border-white/10 bg-white/[0.06] p-5 backdrop-blur-md sm:p-6" noValidate>
             <h2 className="text-lg font-semibold text-white">School details</h2>
             <p className="mt-1 text-sm leading-6 text-slate-400">
-              This information identifies your school across the Quizora
-              workspace.
+              Manage the School Admin account and the information shown for your school.
             </p>
             <div className="mt-5 grid gap-5 sm:grid-cols-2">
+              <TextField
+                autoComplete="name"
+                description="Shown as the account name in the School Admin workspace."
+                label="Your name"
+                name="adminName"
+              />
               <TextField label="School name" name="schoolName" />
               <TextField
                 description="Shown to students and parents."

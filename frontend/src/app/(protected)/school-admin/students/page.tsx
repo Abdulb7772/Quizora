@@ -7,6 +7,7 @@ import * as Yup from "yup";
 
 import {
   getSchoolRollSlipDetails,
+  deleteSchoolStudent,
   loadSchoolAdminStudents,
   saveStudentAccount,
   uploadStudentPhoto,
@@ -32,6 +33,9 @@ function makeStudentSchema(editing: boolean) {
       .trim()
       .max(80, "Class must be 80 characters or less.")
       .required("Choose a class."),
+    subjects: Yup.array()
+      .of(Yup.string().required())
+      .min(1, "Select at least one subject this student studies."),
     portalPassword: editing
       ? Yup.string()
           .max(128, "Password must be 128 characters or less.")
@@ -49,6 +53,7 @@ type StudentFormValues = {
   name: string;
   email: string;
   classId: string;
+  subjects: string[];
   portalPassword: string;
   profileImageUrl: string;
 };
@@ -135,6 +140,7 @@ export default function StudentsPage() {
       name: "",
       email: "",
       classId: "",
+      subjects: [],
       portalPassword: generateStudentPassword(),
       profileImageUrl: "",
     });
@@ -146,6 +152,7 @@ export default function StudentsPage() {
       name: student.name,
       email: student.email,
       classId: student.classId,
+      subjects: student.subjects,
       portalPassword: student.portalPassword ?? "",
       profileImageUrl: student.profileImageUrl ?? "",
     });
@@ -153,6 +160,30 @@ export default function StudentsPage() {
 
   const closeForm = () => {
     setFormValues(null);
+  };
+
+  const removeStudent = async (student: SchoolStudent) => {
+    if (
+      !window.confirm(
+        `Remove ${student.name}'s student account? They will lose access, while their past assessment records are retained.`,
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const result = await deleteSchoolStudent({ accountId: student.id });
+      if (result.error) {
+        showError(result.error);
+        return;
+      }
+      setStudents((current) => current.filter((item) => item.id !== student.id));
+      if (editingStudentId === student.id) closeForm();
+      showConfirmation(`${student.name}'s account was removed.`);
+    } catch (error) {
+      console.error("Student account could not be removed:", error);
+      showError("Student account could not be removed.");
+    }
   };
 
   const visibleStudents = students.filter(
@@ -235,7 +266,10 @@ export default function StudentsPage() {
         startTime: String(record.startTime ?? ""),
         endTime: String(record.endTime ?? ""),
       }))
-      .filter((entry) => entry.classId === student.classId)
+      .filter(
+        (entry) =>
+          entry.classId === student.classId && student.subjects.includes(entry.subject),
+      )
       .sort((first, second) => first.date.localeCompare(second.date));
     const pdf = new jsPDF({ unit: "mm", format: "a4" });
     pdf.setFillColor(248, 250, 252);
@@ -342,7 +376,7 @@ export default function StudentsPage() {
           <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">People</p>
           <h1 className="mt-2 text-3xl font-semibold text-white">Manage students</h1>
           <p className="mt-2 text-slate-400">
-            Add students and assign them to a class with its subjects automatically included.
+            Assign each student only the subjects they study, and manage their account access.
           </p>
         </div>
         <button
@@ -370,9 +404,15 @@ export default function StudentsPage() {
             </div>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] text-left text-sm">
+            <table className="w-full min-w-[980px] text-left text-sm">
               <thead className="bg-slate-950/30 text-xs uppercase tracking-wider text-slate-500">
-                <tr><th className="px-5 py-4">Student</th><th className="px-5 py-4">Roll number</th><th className="px-5 py-4">Portal password</th><th className="px-5 py-4">Class</th><th className="px-5 py-4">Actions</th></tr>
+                <tr>
+                  <th className="px-5 py-4">Student</th>
+                  <th className="px-5 py-4">Roll number</th>
+                  <th className="px-5 py-4">Portal password</th>
+                  <th className="px-5 py-4">Class and subjects</th>
+                  <th className="px-5 py-4">Actions</th>
+                </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
                 {visibleStudents.map((student) => {
@@ -382,10 +422,16 @@ export default function StudentsPage() {
                       <td className="px-5 py-4"><p className="font-semibold text-white">{student.name}</p><p className="mt-1 text-xs text-slate-500">{student.email}</p></td>
                       <td className="px-5 py-4 font-mono text-cyan-200">{student.rollNumber}</td>
                       <td className="px-5 py-4 font-mono text-amber-200">{student.portalPassword || "Reset to reveal"}</td>
-                      <td className="px-5 py-4">{studentClass ? `${studentClass.name} — ${studentClass.section}` : "Class unavailable"}</td>
+                      <td className="px-5 py-4">
+                        <p>{studentClass ? `${studentClass.name} — ${studentClass.section}` : "Class unavailable"}</p>
+                        <p className="mt-1 max-w-xs whitespace-normal text-xs text-slate-500">
+                          {student.subjects.join(", ") || "No subjects assigned"}
+                        </p>
+                      </td>
                       <td className="whitespace-nowrap px-5 py-4">
                         <button className="mr-3 rounded-lg border border-cyan-300/30 bg-cyan-300/10 px-3 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/20 hover:text-white" onClick={() => downloadStudentSlip(student)} title="Generate roll slip with the class datesheet" type="button">Download slip</button>
-                        <button className="rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-slate-300 transition hover:border-white/20 hover:text-white" onClick={() => openEditStudentForm(student)} type="button">Manage</button>
+                        <button className="mr-2 rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-slate-300 transition hover:border-white/20 hover:text-white" onClick={() => openEditStudentForm(student)} type="button">Manage</button>
+                        <button className="rounded-lg border border-rose-300/25 bg-rose-300/5 px-3 py-2 text-sm font-semibold text-rose-200 transition hover:bg-rose-300/15 hover:text-white" onClick={() => void removeStudent(student)} type="button">Delete</button>
                       </td>
                     </tr>
                   );
@@ -450,6 +496,7 @@ export default function StudentsPage() {
                 email: cleanEmail,
                 rollNumber: generatedRollNumber,
                 classId: values.classId,
+                subjects: values.subjects,
                 portalPassword: values.portalPassword || existingStudent?.portalPassword,
                 profileImageUrl: values.profileImageUrl || null,
               };
@@ -460,6 +507,7 @@ export default function StudentsPage() {
                 email: cleanEmail,
                 rollNumber: generatedRollNumber,
                 classId: values.classId,
+                subjects: values.subjects,
                 ...(values.portalPassword ? { password: values.portalPassword } : {}),
                 ...(values.profileImageUrl
                   ? { profileImageUrl: values.profileImageUrl }
@@ -522,7 +570,7 @@ export default function StudentsPage() {
                         {editingStudentId ? "Manage student" : "Add new student"}
                       </h2>
                       <p className="mt-2 text-sm text-slate-400">
-                        Assigning a class automatically assigns all of its subjects.
+                        Choose only the subjects this student is enrolled in.
                       </p>
                     </div>
                     <button
@@ -597,21 +645,59 @@ export default function StudentsPage() {
                     </label>
                     <label className="block text-sm font-medium text-slate-200">
                       Class
-                      <Field as="select" className={fieldClass} name="classId">
+                      <select
+                        className={fieldClass}
+                        name="classId"
+                        onChange={(event) => {
+                          const nextClassId = event.currentTarget.value;
+                          const nextClass = classes.find((item) => item.id === nextClassId);
+                          void setFieldValue("classId", nextClassId);
+                          void setFieldValue(
+                            "subjects",
+                            values.subjects.filter((subject) =>
+                              nextClass?.subjects.includes(subject),
+                            ),
+                          );
+                        }}
+                        value={values.classId}
+                      >
                         <option className="bg-slate-900" value="">Select a class</option>
                         {classes.map((classGroup) => (
                           <option className="bg-slate-900" key={classGroup.id} value={classGroup.id}>
                             {classGroup.name} — Section {classGroup.section}
                           </option>
                         ))}
-                      </Field>
+                      </select>
                       <ErrorMessage name="classId">
                         {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
                       </ErrorMessage>
                     </label>
                     {selectedClass ? (
                       <div className="rounded-xl border border-cyan-300/15 bg-cyan-300/5 p-3 text-sm text-cyan-100">
-                        <p>Subjects automatically assigned: {selectedClass.subjects.join(", ")}</p>
+                        <fieldset className="space-y-2">
+                          <legend className="font-semibold text-white">Subjects studied by this student</legend>
+                          {selectedClass.subjects.length ? selectedClass.subjects.map((subject) => (
+                            <label className="flex items-center gap-2 text-sm text-slate-200" key={subject}>
+                              <input
+                                checked={values.subjects.includes(subject)}
+                                className="h-4 w-4 accent-cyan-300"
+                                onChange={(event) => {
+                                  const nextSubjects = event.currentTarget.checked
+                                    ? [...values.subjects, subject]
+                                    : values.subjects.filter((item) => item !== subject);
+                                  void setFieldValue("subjects", nextSubjects);
+                                }}
+                                type="checkbox"
+                              />
+                              {subject}
+                            </label>
+                          )) : (
+                            <p className="text-sm text-slate-400">Add subjects to this class first.</p>
+                          )}
+                          <ErrorMessage name="subjects">
+                            {(message) => <span className="block text-xs text-rose-300" role="alert">{message}</span>}
+                          </ErrorMessage>
+                        </fieldset>
                         <p className="mt-1 text-xs text-cyan-200/70">
                           Roll number will be generated automatically in sequence, starting with{" "}
                           {rollPreview}.

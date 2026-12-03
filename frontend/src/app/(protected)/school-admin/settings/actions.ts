@@ -13,6 +13,7 @@ import { getDatabase } from "@/lib/db/mongodb";
 import { writeActivity } from "@/lib/server/activity-log";
 
 const profileSchema = z.object({
+  adminName: z.string().trim().min(2, "Your name must be at least 2 characters.").max(120),
   schoolName: z.string().trim().min(2, "School name must be at least 2 characters.").max(120),
   contactPhone: z.string().trim().max(40, "Contact number must be 40 characters or less."),
   publicEmail: z.union([z.literal(""), z.string().trim().email("Enter a valid public email.")]),
@@ -101,6 +102,7 @@ async function uploadSchoolLogo(file: File) {
 export async function saveSchoolProfile(input: FormData) {
   const session = await requireSchoolAdmin();
   const parsed = profileSchema.safeParse({
+    adminName: input.get("adminName"),
     schoolName: input.get("schoolName"),
     contactPhone: input.get("contactPhone"),
     publicEmail: input.get("publicEmail"),
@@ -169,14 +171,18 @@ export async function saveSchoolProfile(input: FormData) {
     return { error: "School profile could not be found." };
   }
 
-  const savedEmail = await accounts.updateLoginEmail(
+  const savedAccount = await accounts.updateProfileForRole(
     session.user.id,
-    parsed.data.loginEmail,
+    {
+      name: parsed.data.adminName,
+      email: parsed.data.loginEmail,
+    },
     "school_admin",
+    schoolId,
   );
 
-  if (!savedEmail) {
-    return { error: "Could not update the login email." };
+  if (!savedAccount) {
+    return { error: "Could not update your school admin account." };
   }
 
   await writeActivity(session.user, {

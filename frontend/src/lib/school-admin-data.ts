@@ -21,6 +21,7 @@ export type SchoolStudent = {
   email: string;
   rollNumber: string;
   classId: string;
+  subjects: string[];
   portalPassword?: string;
   profileImageUrl?: string | null;
 };

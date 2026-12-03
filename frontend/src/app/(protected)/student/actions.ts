@@ -39,6 +39,22 @@ function isDevelopmentDemoStudent(userId: string) {
   return userId === "demo-student" && process.env.NODE_ENV !== "production";
 }
 
+async function findActiveStudentAccount(userId: string, schoolId: string) {
+  if (!/^[a-f\d]{24}$/i.test(userId)) {
+    return null;
+  }
+  const account = await new AccountModel(await getDatabase()).findById(userId);
+  if (
+    !account ||
+    account.role !== "student" ||
+    account.schoolId !== schoolId ||
+    !account.isActive
+  ) {
+    return null;
+  }
+  return account;
+}
+
 export async function loadStudentAssessmentData() {
   const session = await auth();
   if (session?.user.role !== "student" || !session.user.schoolId) {
@@ -71,11 +87,9 @@ export async function loadStudentAssessmentData() {
   }
 
   const database = await getDatabase();
-  const account = await new AccountModel(database).findById(session.user.id);
+  const account = await findActiveStudentAccount(session.user.id, session.user.schoolId);
   if (
     !account ||
-    account.role !== "student" ||
-    account.schoolId !== session.user.schoolId ||
     !account.classId ||
     !account.rollNumber
   ) {
@@ -95,6 +109,7 @@ export async function loadStudentAssessmentData() {
       schoolId: account.schoolId,
       classId: account.classId,
       active: true,
+      subject: { $in: account.subjects ?? [] },
       $or: [
         { assignedStudentIds: { $exists: false } },
         { assignedStudentIds: { $size: 0 } },
@@ -297,11 +312,9 @@ export async function startStudentAssessment(input: unknown) {
   }
 
   const database = await getDatabase();
-  const account = await new AccountModel(database).findById(session.user.id);
+  const account = await findActiveStudentAccount(session.user.id, session.user.schoolId);
   if (
     !account ||
-    account.role !== "student" ||
-    account.schoolId !== session.user.schoolId ||
     !account.classId
   ) {
     return { error: "Your student profile or class assignment could not be found." };
@@ -312,6 +325,7 @@ export async function startStudentAssessment(input: unknown) {
     schoolId: account.schoolId,
     classId: account.classId,
     active: true,
+    subject: { $in: account.subjects ?? [] },
     $or: [
       { assignedStudentIds: { $exists: false } },
       { assignedStudentIds: { $size: 0 } },
@@ -470,6 +484,9 @@ export async function finishStudentAssessment(input: unknown) {
       : { error: "Assessment results cannot be saved without a database." };
   }
 
+  if (!(await findActiveStudentAccount(session.user.id, session.user.schoolId))) {
+    return { error: "Your student account is inactive or could not be found." };
+  }
   const database = await getDatabase();
   const now = new Date();
   const attempts = database.collection("teacher_assessment_attempts");
@@ -567,7 +584,11 @@ export async function saveStudentAssessmentProgress(input: unknown) {
       : { error: "Assessment progress cannot be saved without a database." };
   }
 
-  const result = await (await getDatabase())
+  const database = await getDatabase();
+  if (!(await findActiveStudentAccount(session.user.id, session.user.schoolId))) {
+    return { error: "Your student account is inactive or could not be found." };
+  }
+  const result = await database
     .collection("teacher_assessment_attempts")
     .updateOne(
       {
@@ -604,7 +625,11 @@ export async function loadStudentAttemptStatus(input: unknown) {
       : { error: "Assessment status is unavailable without a database.", status: null };
   }
 
-  const attempt = await (await getDatabase())
+  const database = await getDatabase();
+  if (!(await findActiveStudentAccount(session.user.id, session.user.schoolId))) {
+    return { error: "Your student account is inactive or could not be found.", status: null };
+  }
+  const attempt = await database
     .collection("teacher_assessment_attempts")
     .findOne(
       {
@@ -631,6 +656,9 @@ export async function loadStudentRestartRequest() {
       : { error: "Restart status is unavailable without a database.", attempt: null };
   }
 
+  if (!(await findActiveStudentAccount(session.user.id, session.user.schoolId))) {
+    return { error: "Your student account is inactive or could not be found.", attempt: null };
+  }
   const database = await getDatabase();
   const attempts = database.collection("teacher_assessment_attempts");
   const attempt = await attempts.findOne({

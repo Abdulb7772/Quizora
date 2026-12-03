@@ -91,10 +91,10 @@ const links = [
 ];
 
 export function SchoolAdminNav({
-  name,
+  schoolName,
   logoUrl,
 }: {
-  name: string;
+  schoolName: string;
   logoUrl?: string;
 }) {
   const pathname = usePathname();
@@ -127,7 +127,7 @@ export function SchoolAdminNav({
             </Link>
           </div>
           <div className="flex items-center gap-3">
-            <span className="hidden max-w-48 truncate text-sm text-slate-300 lg:inline">{name}</span>
+            <span className="hidden max-w-48 truncate text-sm text-slate-300 lg:inline">{schoolName}</span>
             <SignOutButton />
           </div>
         </div>
@@ -213,14 +213,14 @@ export function SchoolAdminNav({
           <div className="mt-auto pt-6">
             {open ? (
               <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                <p className="text-[10px] font-semibold uppercase tracking-[0.25em] text-slate-500">Signed in as</p>
-                <p className="mt-1.5 truncate px-0.5 text-sm font-semibold text-white">{name}</p>
+                <p className="text-[10px] font-semibold uppercase tracking-[0.25em] text-slate-500">School</p>
+                <p className="mt-1.5 truncate px-0.5 text-sm font-semibold text-white">{schoolName}</p>
                 <div className="mt-4"><SignOutButton /></div>
               </div>
             ) : (
-              <div className="flex justify-center" title={name}>
+              <div className="flex justify-center" title={schoolName}>
                 <span className="flex h-9 w-9 items-center justify-center rounded-full border border-cyan-300/30 bg-cyan-300/10 text-xs font-semibold text-cyan-100">
-                  {name.trim().charAt(0).toUpperCase() || "A"}
+                  {schoolName.trim().charAt(0).toUpperCase() || "S"}
                 </span>
               </div>
             )}

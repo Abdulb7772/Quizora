@@ -33,7 +33,7 @@ export default async function SchoolAdminLayout({
       <div aria-hidden="true" className="pointer-events-none absolute bottom-[-12rem] left-1/3 h-[28rem] w-[28rem] rounded-full bg-blue-600/10 blur-3xl" />
       <SchoolAdminNav
         logoUrl={school?.logoUrl}
-        name={session.user.name ?? session.user.email ?? "School Admin"}
+        schoolName={school?.name ?? "School Admin"}
       />
       <main className="school-admin-main relative mx-auto max-w-7xl px-4 py-8 transition-[padding] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-6 sm:py-10 md:pl-20">{children}</main>
     </div>

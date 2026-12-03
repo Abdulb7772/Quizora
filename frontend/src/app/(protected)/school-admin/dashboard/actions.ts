@@ -62,7 +62,9 @@ export async function loadSchoolAdminDashboardData() {
         id,
         name: String(classGroup.name ?? ""),
         section: String(classGroup.section ?? ""),
-        studentCount: students.filter((student) => student.classId === id).length,
+        studentCount: students.filter(
+          (student) => student.isActive && student.classId === id,
+        ).length,
         teachers: teachers
           .filter((teacher) => teacher.classId === id)
           .map((teacher) => ({

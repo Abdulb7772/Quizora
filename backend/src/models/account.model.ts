@@ -162,6 +162,18 @@ export class AccountModel {
     return result.deletedCount === 1;
   }
 
+  async deactivateStudentForSchool(id: string, schoolId: string): Promise<boolean> {
+    if (!ObjectId.isValid(id)) {
+      return false;
+    }
+
+    const result = await this.database.collection<UserRecord>("users").updateOne(
+      { _id: new ObjectId(id), schoolId, role: "student", isActive: true },
+      { $set: { isActive: false } },
+    );
+    return result.matchedCount === 1;
+  }
+
   async updateManagedAccount(
     id: string,
     account: {
@@ -211,6 +223,7 @@ export class AccountModel {
       email: string;
       rollNumber: string;
       classId: string;
+      subjects: string[];
       passwordHash?: string;
       profileImageUrl?: string;
     },
@@ -228,6 +241,7 @@ export class AccountModel {
           email: student.email.toLowerCase(),
           rollNumber: student.rollNumber,
           classId: student.classId,
+          subjects: student.subjects,
           ...(student.passwordHash ? { passwordHash: student.passwordHash } : {}),
           ...(student.profileImageUrl
             ? { profileImageUrl: student.profileImageUrl }
@@ -320,6 +334,7 @@ export class AccountModel {
     id: string,
     profile: { name: string; email: string },
     role: AccountRecord["role"],
+    scopeSchoolId?: string,
   ): Promise<boolean> {
     const { ObjectId } = await import("mongodb");
 
@@ -328,7 +343,11 @@ export class AccountModel {
     }
 
     const result = await this.database.collection<UserRecord>("users").updateOne(
-      { _id: new ObjectId(id), role },
+      {
+        _id: new ObjectId(id),
+        role,
+        ...(scopeSchoolId ? { schoolId: scopeSchoolId } : {}),
+      },
       {
         $set: {
           name: profile.name,
