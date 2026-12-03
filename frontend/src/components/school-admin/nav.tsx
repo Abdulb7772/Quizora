@@ -127,6 +127,22 @@ export function SchoolAdminNav({
             </Link>
           </div>
           <div className="flex items-center gap-3">
+            <button
+              aria-controls="school-admin-sidebar"
+              aria-expanded={open}
+              aria-label={open ? "Close navigation" : "Open navigation"}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-200 transition hover:border-cyan-300/40 hover:text-white md:hidden"
+              onClick={() => setOpen((value) => !value)}
+              type="button"
+            >
+              <svg aria-hidden="true" className="h-5 w-5" fill="none" viewBox="0 0 24 24">
+                {open ? (
+                  <path d="m6 6 12 12M18 6 6 18" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+                ) : (
+                  <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+                )}
+              </svg>
+            </button>
             <SignOutButton />
           </div>
         </div>

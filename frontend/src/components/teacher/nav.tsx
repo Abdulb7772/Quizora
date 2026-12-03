@@ -94,11 +94,30 @@ export function TeacherNav({
               <span className="block text-xs text-slate-400">Teacher workspace</span>
             </span>
           </Link>
-          <div className="flex items-center gap-3"><span className="hidden max-w-48 truncate text-sm text-slate-300 lg:inline">{name}</span><SignOutButton /></div>
+          <div className="flex items-center gap-3">
+            <span className="hidden max-w-48 truncate text-sm text-slate-300 lg:inline">{name}</span>
+            <button
+              aria-controls="teacher-navigation"
+              aria-expanded={open}
+              aria-label={open ? "Close navigation" : "Open navigation"}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-200 transition hover:border-cyan-300/40 hover:text-white md:hidden"
+              onClick={() => setOpen((value) => !value)}
+              type="button"
+            >
+              <svg aria-hidden="true" className="h-5 w-5" fill="none" viewBox="0 0 24 24">
+                {open ? (
+                  <path d="m6 6 12 12M18 6 6 18" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+                ) : (
+                  <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+                )}
+              </svg>
+            </button>
+            <SignOutButton />
+          </div>
         </div>
       </header>
       <div aria-hidden="true" className={`fixed inset-0 z-40 bg-slate-950/70 backdrop-blur-sm transition-opacity md:hidden ${open ? "opacity-100" : "pointer-events-none opacity-0"}`} onClick={() => setOpen(false)} />
-      <aside className={`fixed inset-y-0 left-0 z-50 flex flex-col overflow-hidden border-r border-cyan-300/20 bg-[#07111f] transition-[width,transform] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${open ? "w-60 translate-x-0" : "w-12 -translate-x-full md:translate-x-0"}`} aria-label="Teacher navigation">
+      <aside id="teacher-navigation" className={`fixed inset-y-0 left-0 z-50 flex flex-col overflow-hidden border-r border-cyan-300/20 bg-[#07111f] transition-[width,transform] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${open ? "w-60 translate-x-0" : "w-12 -translate-x-full md:translate-x-0"}`} aria-label="Teacher navigation">
         <div className={`relative flex h-full flex-col ${open ? "p-5" : "p-1 pt-3"}`}>
           <div className={`flex items-center ${open ? "justify-between gap-3" : "justify-center"}`}>
             {open ? <span className="px-1 text-[10px] font-semibold uppercase tracking-[0.28em] text-cyan-200/80">Command</span> : null}
