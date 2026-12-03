@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { SignOutButton } from "@/components/super-admin/sign-out-button";
+import { ActivityNotifications } from "@/components/super-admin/activity-notifications";
 
 const links = [
   {
@@ -119,6 +120,7 @@ export function SuperAdminNav({ name }: { name: string }) {
             </Link>
           </div>
           <div className="flex items-center gap-3">
+            <ActivityNotifications />
             <span className="hidden max-w-40 truncate text-sm text-slate-300 lg:inline">{name}</span>
             <SignOutButton />
           </div>

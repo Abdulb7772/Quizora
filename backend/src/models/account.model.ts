@@ -13,6 +13,8 @@ export type AccountRecord = Pick<
   | "latestLoginLocation"
   | "rollNumber"
   | "classId"
+  | "subjects"
+  | "profileImageUrl"
 > & {
   lastLoginAt?: Date;
 };
@@ -28,6 +30,8 @@ export type NewAccount = Pick<
   | "schoolId"
   | "rollNumber"
   | "classId"
+  | "subjects"
+  | "profileImageUrl"
 > & {
   isActive: boolean;
   isVerified: boolean;
@@ -71,6 +75,25 @@ export class AccountModel {
     });
   }
 
+  async findStudentBySchoolRollNumber(
+    schoolId: string,
+    rollNumber: string,
+    excludeId?: string,
+  ): Promise<StoredAccount | null> {
+    const { ObjectId } = await import("mongodb");
+    return this.database.collection<AccountRecord>("users").findOne(
+      {
+        schoolId,
+        role: "student",
+        rollNumber: rollNumber.toUpperCase(),
+        ...(excludeId && ObjectId.isValid(excludeId)
+          ? { _id: { $ne: new ObjectId(excludeId) } }
+          : {}),
+      },
+      { projection: { passwordHash: 0 } },
+    );
+  }
+
   async create(account: NewAccount): Promise<StoredAccount> {
     const result = await this.database
       .collection<UserRecord>("users")
@@ -84,6 +107,10 @@ export class AccountModel {
       schoolId: account.schoolId,
       isActive: account.isActive,
       isVerified: account.isVerified,
+      ...(account.rollNumber ? { rollNumber: account.rollNumber } : {}),
+      ...(account.classId ? { classId: account.classId } : {}),
+      ...(account.subjects ? { subjects: account.subjects } : {}),
+      ...(account.profileImageUrl ? { profileImageUrl: account.profileImageUrl } : {}),
     };
   }
 
@@ -125,6 +152,8 @@ export class AccountModel {
       role: Exclude<AccountRecord["role"], "super_admin">;
       schoolId: string;
       passwordHash?: string;
+      classId?: string;
+      subjects?: string[];
     },
   ): Promise<StoredAccount | null> {
     const { ObjectId } = await import("mongodb");
@@ -141,6 +170,8 @@ export class AccountModel {
           email: account.email.toLowerCase(),
           role: account.role,
           schoolId: account.schoolId,
+          ...(account.classId !== undefined ? { classId: account.classId } : {}),
+          ...(account.subjects !== undefined ? { subjects: account.subjects } : {}),
           ...(account.passwordHash ? { passwordHash: account.passwordHash } : {}),
         },
       },
@@ -148,6 +179,41 @@ export class AccountModel {
     );
 
     return result;
+  }
+
+  async updateStudentForSchool(
+    id: string,
+    schoolId: string,
+    student: {
+      name: string;
+      email: string;
+      rollNumber: string;
+      classId: string;
+      passwordHash?: string;
+      profileImageUrl?: string;
+    },
+  ): Promise<boolean> {
+    const { ObjectId } = await import("mongodb");
+    if (!ObjectId.isValid(id)) {
+      return false;
+    }
+
+    const result = await this.database.collection<UserRecord>("users").updateOne(
+      { _id: new ObjectId(id), role: "student", schoolId },
+      {
+        $set: {
+          name: student.name,
+          email: student.email.toLowerCase(),
+          rollNumber: student.rollNumber,
+          classId: student.classId,
+          ...(student.passwordHash ? { passwordHash: student.passwordHash } : {}),
+          ...(student.profileImageUrl
+            ? { profileImageUrl: student.profileImageUrl }
+            : {}),
+        },
+      },
+    );
+    return result.matchedCount === 1;
   }
 
   async countBySchoolId(schoolId: string): Promise<number> {

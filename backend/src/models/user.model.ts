@@ -10,6 +10,8 @@ export type UserRecord = {
   schoolId: string | null;
   rollNumber?: string;
   classId?: string;
+  subjects?: string[];
+  profileImageUrl?: string;
   isActive: boolean;
   isVerified: boolean;
   latestLoginLocation?: {

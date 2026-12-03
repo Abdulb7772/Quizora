@@ -2,6 +2,7 @@ import { connection } from "next/server";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
+import { ActivityPageTracker } from "@/components/activity-page-tracker";
 import { AuthSessionProvider } from "@/components/auth/session-provider";
 
 export const instant = false;
@@ -16,5 +17,10 @@ export default async function ProtectedLayout({
     redirect("/login");
   }
 
-  return <AuthSessionProvider>{children}</AuthSessionProvider>;
+  return (
+    <AuthSessionProvider>
+      <ActivityPageTracker />
+      {children}
+    </AuthSessionProvider>
+  );
 }

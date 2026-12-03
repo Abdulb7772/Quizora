@@ -6,6 +6,7 @@ import { z } from "zod";
 import { createAuthController } from "../../backend/src/routes/auth.routes";
 import { getDatabase } from "@/lib/db/mongodb";
 import { isRole } from "@/lib/auth/roles";
+import { writeActivity } from "@/lib/server/activity-log";
 
 const demoAccounts = [
   {
@@ -149,6 +150,55 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           typeof token.rollNumber === "string" ? token.rollNumber : null;
       }
       return session;
+    },
+  },
+  events: {
+    async signIn({ user }) {
+      if (!user.id || !user.role) {
+        return;
+      }
+      try {
+        await writeActivity(
+          {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            schoolId: user.schoolId,
+          },
+          { action: "sign_in", description: "Signed in" },
+        );
+      } catch (error) {
+        console.error("Sign-in activity could not be recorded:", error);
+      }
+    },
+    async signOut(message) {
+      const token = "token" in message ? message.token : null;
+      const user = "session" in message ? message.session?.user : null;
+      const actorId =
+        token && typeof token.sub === "string"
+          ? token.sub
+          : user && typeof user.id === "string"
+            ? user.id
+            : "";
+      const role = token?.role ?? user?.role;
+      if (!actorId || !role || !isRole(role)) {
+        return;
+      }
+      try {
+        await writeActivity(
+          {
+            id: actorId,
+            name: token?.name ?? user?.name,
+            email: token?.email ?? user?.email,
+            role,
+            schoolId: token?.schoolId ?? user?.schoolId ?? null,
+          },
+          { action: "sign_out", description: "Signed out" },
+        );
+      } catch (error) {
+        console.error("Sign-out activity could not be recorded:", error);
+      }
     },
   },
 });
