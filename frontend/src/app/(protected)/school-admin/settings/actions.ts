@@ -80,8 +80,7 @@ async function uploadSchoolLogo(file: File) {
           {
             width: 800,
             height: 800,
-            crop: "fill",
-            gravity: "auto",
+            crop: "limit",
             quality: "auto",
             fetch_format: "auto",
           },
@@ -92,7 +91,23 @@ async function uploadSchoolLogo(file: File) {
           reject(new Error("Cloudinary could not store the school logo."));
           return;
         }
-        resolve({ secureUrl: result.secure_url, publicId: result.public_id });
+        resolve({
+          secureUrl: cloudinary.url(result.public_id, {
+            secure: true,
+            resource_type: "image",
+            type: "upload",
+            transformation: [
+              {
+                width: 800,
+                height: 800,
+                crop: "limit",
+                quality: "auto",
+                fetch_format: "auto",
+              },
+            ],
+          }),
+          publicId: result.public_id,
+        });
       },
     );
     stream.end(buffer);

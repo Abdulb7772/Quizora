@@ -52,7 +52,15 @@ const links = [
   },
 ] as const;
 
-export function TeacherNav({ name }: { name: string }) {
+export function TeacherNav({
+  name,
+  schoolName,
+  logoUrl,
+}: {
+  name: string;
+  schoolName: string;
+  logoUrl?: string;
+}) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -69,9 +77,22 @@ export function TeacherNav({ name }: { name: string }) {
     <>
       <header className="relative z-30 border-b border-white/10 bg-slate-950/35 backdrop-blur-xl">
         <div className="flex items-center justify-between gap-4 py-3 pl-14 pr-4 sm:pl-16 sm:pr-6">
-          <Link className="flex items-center gap-3" href="/teacher">
-            <Image alt="Quizora" className="h-10 w-24 rounded-xl object-contain" height={40} priority src="/logo.png" width={96} />
-            <span className="hidden border-l border-white/15 pl-3 sm:block"><span className="block text-sm font-semibold text-white">Teacher workspace</span><span className="block text-xs text-slate-400">Teaching and assessment</span></span>
+          <Link className="flex min-w-0 items-center gap-3" href="/teacher">
+            <span className="flex h-10 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-1 sm:w-20">
+              <Image
+                alt={`${schoolName} logo`}
+                className="h-full w-full object-contain"
+                height={40}
+                priority
+                src={logoUrl ?? "/logo.png"}
+                unoptimized={Boolean(logoUrl)}
+                width={96}
+              />
+            </span>
+            <span className="min-w-0 border-l border-white/15 pl-3">
+              <span className="block max-w-48 truncate text-sm font-semibold text-white">{schoolName}</span>
+              <span className="block text-xs text-slate-400">Teacher workspace</span>
+            </span>
           </Link>
           <div className="flex items-center gap-3"><span className="hidden max-w-48 truncate text-sm text-slate-300 lg:inline">{name}</span><SignOutButton /></div>
         </div>

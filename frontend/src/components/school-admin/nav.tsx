@@ -109,10 +109,10 @@ export function SchoolAdminNav({
         <div className="school-admin-header-inner flex items-center justify-between gap-4 py-3 pl-14 pr-4 transition-[padding] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] sm:pl-16 sm:pr-6">
           <div className="flex min-w-0 items-center gap-3">
             <Link className="flex min-w-0 items-center gap-3" href="/school-admin">
-              <span className="flex h-10 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-slate-950/40 shadow-lg shadow-black/20">
+              <span className="flex h-10 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-1 shadow-lg shadow-black/20 sm:w-20">
                 <Image
-                  alt="School logo"
-                  className="h-full w-full object-cover"
+                  alt={`${schoolName} logo`}
+                  className="h-full w-full object-contain"
                   height={40}
                   priority
                   src={logoUrl ?? "/logo.png"}
@@ -120,14 +120,13 @@ export function SchoolAdminNav({
                   width={96}
                 />
               </span>
-              <span className="hidden border-l border-white/15 pl-3 sm:block">
-                <span className="block text-sm font-semibold text-white">School administration</span>
+              <span className="min-w-0 border-l border-white/15 pl-3">
+                <span className="block max-w-48 truncate text-sm font-semibold text-white">{schoolName}</span>
                 <span className="block text-xs text-slate-400">School Admin workspace</span>
               </span>
             </Link>
           </div>
           <div className="flex items-center gap-3">
-            <span className="hidden max-w-48 truncate text-sm text-slate-300 lg:inline">{schoolName}</span>
             <SignOutButton />
           </div>
         </div>

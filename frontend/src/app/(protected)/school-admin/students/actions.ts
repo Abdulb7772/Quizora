@@ -10,6 +10,7 @@ import { SchoolModel } from "@backend/models/school.model";
 import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db/mongodb";
 import { writeActivity } from "@/lib/server/activity-log";
+import { getSchoolLogoUrl } from "@/lib/server/school-branding";
 
 const studentSchema = z.object({
   accountId: z.string().trim().optional(),
@@ -289,7 +290,9 @@ export async function getSchoolRollSlipDetails(studentId: string) {
   let logoDataUrl: string | null = null;
   if (school.logoUrl) {
     try {
-      const response = await fetch(school.logoUrl, { cache: "no-store" });
+      const response = await fetch(getSchoolLogoUrl(school) ?? school.logoUrl, {
+        cache: "no-store",
+      });
       if (response.ok) {
         const contentType = response.headers.get("content-type") ?? "image/png";
         const buffer = Buffer.from(await response.arrayBuffer());

@@ -247,7 +247,7 @@ export function SchoolProfileForm({
                   {logoPreview ? (
                     <Image
                       alt="School logo preview"
-                      className="h-full w-full object-cover"
+                      className="h-full w-full object-contain"
                       height={112}
                       src={logoPreview}
                       unoptimized

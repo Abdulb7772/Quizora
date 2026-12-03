@@ -6,6 +6,7 @@ import { auth } from "@/auth";
 import { SchoolProfileForm } from "@/components/school-admin/school-profile-form";
 import { SectionHeader } from "@/components/school-admin/section-header";
 import { getDatabase } from "@/lib/db/mongodb";
+import { getSchoolLogoUrl } from "@/lib/server/school-branding";
 
 export const instant = false;
 
@@ -42,7 +43,7 @@ export default async function SchoolAdminSettingsPage() {
             : "MongoDB is not configured. Profile changes are unavailable for the built-in demo account."
         }
         loginEmail={account?.email ?? session?.user.email ?? ""}
-        logoUrl={school?.logoUrl ?? ""}
+        logoUrl={school ? getSchoolLogoUrl(school) ?? "" : ""}
         hasSavedLogo={Boolean(school?.logoUrl)}
         publicEmail={school?.contactEmail ?? ""}
         schoolName={school?.name ?? "Demo School"}
