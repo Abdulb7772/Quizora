@@ -7,6 +7,7 @@ export type TeacherAssessment = {
   showAnswers: boolean;
   durationMinutes: number;
   active?: boolean;
+  attemptCount?: number;
   createdAt: string;
 };
 
@@ -26,7 +27,12 @@ export type StudentAttempt = {
   score: number;
   percentage: number;
   submittedAt: string;
-  reason: "completed" | "time-ended" | "keyboard" | "mouse-left";
+  reason: "completed" | "time-ended" | "keyboard" | "mouse-left" | "teacher-ended";
+  attemptNumber?: number;
+  attemptCount?: number;
+  status?: "in_progress" | "completed" | "interrupted" | "expired" | "closed";
+  totalQuestions?: number;
+  assessmentTitle?: string;
 };
 
 export const teacherAssessmentsStorageKey = "quizora-teacher-assessments";

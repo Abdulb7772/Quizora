@@ -1,95 +1,315 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useSession } from "next-auth/react";
+import Link from "next/link";
+import { jsPDF } from "jspdf";
+import { useCallback, useEffect, useState } from "react";
 
-import {
-  classesStorageKey,
-  defaultClasses,
-  defaultTeachers,
-  normalizeTeachers,
-  readStoredData,
-  studentsStorageKey,
-  teachersStorageKey,
-  type SchoolClass,
-  type SchoolStudent,
-  type SchoolTeacher,
-} from "@/lib/school-admin-data";
+import { loadTeacherAssessments, loadTeacherScoreReport } from "../tests/db-actions";
 
-const scoreTests = [
-  { id: "maths-midterm-9", title: "Mathematics Midterm", subject: "Mathematics", classId: "class-9-a", questions: 30 },
-  { id: "science-unit-9", title: "Science Unit 1", subject: "Science", classId: "class-9-a", questions: 20 },
-  { id: "physics-midterm-10", title: "Physics Midterm", subject: "Physics", classId: "class-10-a", questions: 25 },
-  { id: "english-comprehension-10", title: "English Comprehension", subject: "English", classId: "class-10-a", questions: 25 },
-];
+type AssessmentOption = {
+  id: string;
+  title: string;
+  subject: string;
+  kind: "test" | "paper";
+};
 
-function scoreFor(index: number, total: number) {
-  return Math.min(total, Math.max(0, total - ((index + 1) % 3)));
-}
+type ScoreRow = {
+  id: string;
+  studentId: string;
+  name: string;
+  rollNumber: string;
+  attemptNumber: number;
+  attemptCount: number;
+  status: string;
+  score: number;
+  totalQuestions: number;
+  percentage: number;
+  submittedAt: string;
+};
+
+const fieldClass =
+  "mt-2 h-11 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 text-white";
 
 export default function TeacherScoresPage() {
-  const { data: session } = useSession();
-  const [classes, setClasses] = useState<SchoolClass[]>(defaultClasses);
-  const [students, setStudents] = useState<SchoolStudent[]>([]);
-  const [teacher, setTeacher] = useState<SchoolTeacher | null>(null);
-  const [classId, setClassId] = useState("");
-  const [subject, setSubject] = useState("");
-  const [testId, setTestId] = useState("");
+  const [assessments, setAssessments] = useState<AssessmentOption[]>([]);
+  const [assessmentId, setAssessmentId] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [rows, setRows] = useState<ScoreRow[]>([]);
+  const [selectedAssessment, setSelectedAssessment] =
+    useState<AssessmentOption | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    const storedClasses = readStoredData(classesStorageKey, defaultClasses);
-    const storedTeachers = normalizeTeachers(readStoredData(teachersStorageKey, defaultTeachers));
-    const currentTeacher = storedTeachers.find(
-      (item) =>
-        (session?.user.id && item.accountId === session.user.id) ||
-        item.email.toLowerCase() === session?.user.email?.toLowerCase(),
-    ) ?? null;
-    queueMicrotask(() => {
-      setClasses(storedClasses);
-      setStudents(readStoredData<SchoolStudent[]>(studentsStorageKey, []));
-      setTeacher(currentTeacher);
-      setClassId(currentTeacher?.classId ?? "");
-      setSubject(currentTeacher?.subjects[0] ?? "");
-    });
-  }, [session?.user.email, session?.user.id]);
+    let cancelled = false;
+    const loadAssessments = async () => {
+      try {
+        const result = await loadTeacherAssessments();
+        if (cancelled) return;
+        if (result.error) {
+          setError(result.error);
+          setLoading(false);
+          return;
+        }
+        const options = result.assessments.map((assessment) => ({
+          id: assessment.id,
+          title: assessment.title,
+          subject: assessment.subject,
+          kind: assessment.kind,
+        }));
+        const requestedId = new URLSearchParams(window.location.search).get("assessmentId");
+        setAssessments(options);
+        setAssessmentId(
+          options.some((assessment) => assessment.id === requestedId)
+            ? requestedId ?? ""
+            : options[0]?.id ?? "",
+        );
+        setLoading(false);
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(
+            loadError instanceof Error
+              ? `Could not load assessments: ${loadError.message}`
+              : "Could not load assessments.",
+          );
+          setLoading(false);
+        }
+      }
+    };
+    void loadAssessments();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const assignedSubjects = teacher?.classId === classId ? teacher.subjects : [];
-  const availableTests = scoreTests.filter(
-    (test) =>
-      test.classId === classId &&
-      assignedSubjects.includes(test.subject) &&
-      (!subject || test.subject === subject),
-  );
-  const selectedTest = availableTests.find((test) => test.id === testId) ?? availableTests[0];
-  const scores = (() => {
-    if (!selectedTest) return [];
-    return students
-      .filter((student) => student.classId === classId)
-      .map((student, index) => {
-        const score = scoreFor(index, selectedTest.questions);
-        return { ...student, score, percentage: Math.round((score / selectedTest.questions) * 100) };
+  const refreshScores = useCallback(async () => {
+    if (!assessmentId) {
+      setRows([]);
+      setSelectedAssessment(null);
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+    try {
+      const startOfFromDate = fromDate
+        ? new Date(`${fromDate}T00:00:00`)
+        : null;
+      const startOfDayAfterToDate = toDate
+        ? new Date(`${toDate}T00:00:00`)
+        : null;
+      startOfDayAfterToDate?.setDate(startOfDayAfterToDate.getDate() + 1);
+      const result = await loadTeacherScoreReport({
+        assessmentId,
+        ...(startOfFromDate
+          ? { fromDate: startOfFromDate.toISOString() }
+          : {}),
+        ...(startOfDayAfterToDate
+          ? { toDateExclusive: startOfDayAfterToDate.toISOString() }
+          : {}),
       });
-  })();
+      if (result.error || !result.assessment) {
+        setError(result.error ?? "Could not load assessment scores.");
+        setRows([]);
+        setSelectedAssessment(null);
+        return;
+      }
+      setRows(result.attempts);
+      setSelectedAssessment(result.assessment);
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error
+          ? `Could not load scores: ${loadError.message}`
+          : "Could not load scores.",
+      );
+      setRows([]);
+      setSelectedAssessment(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [assessmentId, fromDate, toDate]);
 
-  const selectedClass = classes.find((item) => item.id === classId);
+  useEffect(() => {
+    const timeout = window.setTimeout(() => void refreshScores(), 0);
+    return () => window.clearTimeout(timeout);
+  }, [refreshScores]);
+
+  const downloadPdf = () => {
+    if (!selectedAssessment) return;
+    const document = new jsPDF({ unit: "mm", format: "a4" });
+    const left = 15;
+    const bottom = 282;
+    let y = 18;
+    document.setFontSize(18);
+    document.text("Student assessment scores", left, y);
+    y += 10;
+    document.setFontSize(12);
+    document.text(selectedAssessment.title, left, y);
+    y += 7;
+    document.setFontSize(9);
+    document.text(
+      `${selectedAssessment.subject} · ${selectedAssessment.kind} · ${rows.length} attempts`,
+      left,
+      y,
+    );
+    y += 6;
+    document.text(
+      `Date filter: ${fromDate || "Any"} to ${toDate || "Any"}`,
+      left,
+      y,
+    );
+    y += 10;
+    document.setFontSize(8);
+    document.setFont("helvetica", "bold");
+    document.text("Attempt · Student · Roll number · Score · Status · Submitted", left, y);
+    y += 6;
+    document.setFont("helvetica", "normal");
+
+    for (const row of rows) {
+      const line = `#${row.attemptNumber} of ${row.attemptCount} · ${row.name} · ${row.rollNumber} · ${row.score}/${row.totalQuestions} (${row.percentage}%) · ${row.status.replace(/-/g, " ")} · ${new Date(row.submittedAt).toLocaleString()}`;
+      const wrapped = document.splitTextToSize(line, 180);
+      if (y + wrapped.length * 4.5 > bottom) {
+        document.addPage();
+        y = 18;
+      }
+      document.text(wrapped, left, y);
+      y += wrapped.length * 4.5 + 2;
+    }
+
+    const filename = selectedAssessment.title
+      .trim()
+      .replace(/[^a-z0-9]+/gi, "-")
+      .replace(/^-|-$/g, "")
+      .toLowerCase();
+    document.save(`${filename || "assessment"}-scores.pdf`);
+  };
 
   return (
     <div>
-      <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">Assessment results</p>
-      <h1 className="mt-2 text-3xl font-semibold text-white">Student scores</h1>
-      <p className="mt-2 text-slate-400">View scores only for your assigned class subjects.</p>
-      {!teacher ? <p className="mt-6 rounded-xl border border-amber-300/20 bg-amber-300/10 p-4 text-sm text-amber-100">No teacher assignment was found for this account.</p> : null}
-      <div className="mt-8 grid gap-4 rounded-2xl border border-white/10 bg-white/[0.06] p-5 md:grid-cols-3">
-        <label className="text-sm font-medium text-slate-200">Class<select className="mt-2 h-11 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 text-white" onChange={(event) => { setClassId(event.target.value); setSubject(""); setTestId(""); }} value={classId}><option value="">Select class</option>{teacher ? classes.filter((item) => item.id === teacher.classId).map((item) => <option key={item.id} value={item.id}>{item.name} — Section {item.section}</option>) : null}</select></label>
-        <label className="text-sm font-medium text-slate-200">Assigned subject<select className="mt-2 h-11 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 text-white" onChange={(event) => { setSubject(event.target.value); setTestId(""); }} value={subject}><option value="">Select subject</option>{assignedSubjects.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-        <label className="text-sm font-medium text-slate-200">Test<select className="mt-2 h-11 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 text-white" onChange={(event) => setTestId(event.target.value)} value={testId}><option value="">Select test</option>{availableTests.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">
+            Assessment results
+          </p>
+          <h1 className="mt-2 text-3xl font-semibold text-white">Student scores</h1>
+          <p className="mt-2 text-slate-400">
+            Review every recorded student attempt and filter results by submission date.
+          </p>
+        </div>
+        <Link
+          className="rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-200 hover:border-cyan-300/40"
+          href="/teacher/tests"
+        >
+          Back to tests and papers
+        </Link>
       </div>
-      {selectedTest && subject ? (
-        <section className="mt-8 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.06]">
-          <div className="border-b border-white/10 p-5"><h2 className="text-lg font-semibold text-white">{selectedTest.title}</h2><p className="mt-1 text-sm text-slate-400">{selectedClass?.name} — {subject} · {scores.length} students</p></div>
-          {scores.length ? <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-950/30 text-xs uppercase tracking-wider text-slate-500"><tr><th className="px-5 py-4">Student</th><th className="px-5 py-4">Roll number</th><th className="px-5 py-4">Score</th><th className="px-5 py-4 text-right">Percentage</th></tr></thead><tbody className="divide-y divide-white/10">{scores.map((student) => <tr key={student.id}><td className="px-5 py-4 font-semibold text-white">{student.name}</td><td className="px-5 py-4 text-slate-300">{student.rollNumber}</td><td className="px-5 py-4 text-slate-300">{student.score} / {selectedTest.questions}</td><td className="px-5 py-4 text-right font-bold text-cyan-200">{student.percentage}%</td></tr>)}</tbody></table></div> : <p className="p-8 text-sm text-slate-400">No students are assigned to this class yet.</p>}
-        </section>
-      ) : <p className="mt-8 rounded-2xl border border-dashed border-white/15 p-10 text-center text-sm text-slate-400">Select your assigned class, subject, and test to view scores.</p>}
+
+      <div className="mt-8 grid gap-4 rounded-2xl border border-white/10 bg-white/[0.06] p-5 md:grid-cols-4">
+        <label className="text-sm font-medium text-slate-200">
+          Test or paper
+          <select
+            className={fieldClass}
+            onChange={(event) => setAssessmentId(event.target.value)}
+            value={assessmentId}
+          >
+            <option value="">Select assessment</option>
+            {assessments.map((assessment) => (
+              <option key={assessment.id} value={assessment.id}>
+                {assessment.title}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-sm font-medium text-slate-200">
+          From date
+          <input
+            className={fieldClass}
+            max={toDate || undefined}
+            onChange={(event) => setFromDate(event.target.value)}
+            type="date"
+            value={fromDate}
+          />
+        </label>
+        <label className="text-sm font-medium text-slate-200">
+          To date
+          <input
+            className={fieldClass}
+            min={fromDate || undefined}
+            onChange={(event) => setToDate(event.target.value)}
+            type="date"
+            value={toDate}
+          />
+        </label>
+        <div className="flex items-end">
+          <button
+            className="h-11 w-full rounded-xl bg-cyan-300 px-4 text-sm font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:opacity-50"
+            disabled={!rows.length || loading || !selectedAssessment}
+            onClick={downloadPdf}
+            type="button"
+          >
+            Download filtered PDF
+          </button>
+        </div>
+      </div>
+
+      {error ? (
+        <p className="mt-5 text-sm font-semibold text-red-400" role="alert">{error}</p>
+      ) : null}
+      <section className="mt-8 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.06]">
+        <div className="border-b border-white/10 p-5">
+          <h2 className="text-lg font-semibold text-white">
+            {selectedAssessment?.title ?? "Assessment results"}
+          </h2>
+          <p className="mt-1 text-sm text-slate-400">
+            {loading ? "Loading scores..." : `${rows.length} student attempts`}
+          </p>
+        </div>
+        {rows.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-950/30 text-xs uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-5 py-4">Student</th>
+                  <th className="px-5 py-4">Roll number</th>
+                  <th className="px-5 py-4">Attempt</th>
+                  <th className="px-5 py-4">Score</th>
+                  <th className="px-5 py-4">Status</th>
+                  <th className="px-5 py-4 text-right">Submitted</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {rows.map((row) => (
+                  <tr key={row.id}>
+                    <td className="px-5 py-4 font-semibold text-white">{row.name}</td>
+                    <td className="px-5 py-4 text-slate-300">{row.rollNumber}</td>
+                    <td className="px-5 py-4 text-slate-300">
+                      {row.attemptNumber} of {row.attemptCount}
+                    </td>
+                    <td className="px-5 py-4 font-semibold text-cyan-200">
+                      {row.score} / {row.totalQuestions} ({row.percentage}%)
+                    </td>
+                    <td className="px-5 py-4 capitalize text-slate-300">
+                      {row.status.replace(/-/g, " ")}
+                    </td>
+                    <td className="px-5 py-4 text-right text-slate-400">
+                      {new Date(row.submittedAt).toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="p-8 text-center text-sm text-slate-400">
+            {loading
+              ? "Loading score records..."
+              : assessmentId
+                ? "No student attempts match the selected date range."
+                : "Create an assessment to view student scores."}
+          </p>
+        )}
+      </section>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
@@ -13,6 +14,8 @@ import {
   type TeacherAssessment,
 } from "@/lib/teacher-data";
 import {
+  activateTeacherAssessment,
+  endTeacherAssessment,
   loadTeacherLiveAttempts,
   loadTeacherAssessments,
   restartTeacherAssessmentAttempt,
@@ -27,6 +30,11 @@ type LiveAttempt = {
   startedAt: string;
   status: string;
   endReason: string | null;
+  attemptNumber: number;
+  attemptCount: number;
+  score: number | null;
+  totalQuestions: number | null;
+  percentage: number | null;
   remainingSeconds: number | null;
   location: {
     latitude: number;
@@ -49,6 +57,7 @@ export default function TeacherDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [restartingAttemptId, setRestartingAttemptId] = useState("");
+  const [changingAssessmentId, setChangingAssessmentId] = useState("");
   const [copiedLocationId, setCopiedLocationId] = useState("");
 
   const refreshLiveAttempts = useCallback(async (activeAssessments: TeacherAssessment[]) => {
@@ -146,12 +155,21 @@ export default function TeacherDashboardPage() {
     };
   }, []);
 
-  const activeAssessments = useMemo(
+  const activeAssessments = useMemo(() => {
+    const activeAssessment = assessments.find(
+      (assessment) =>
+        assessment.active &&
+        (selectedClassId === "all" || assessment.classId === selectedClassId),
+    );
+    return activeAssessment ? [activeAssessment] : [];
+  },
+    [assessments, selectedClassId],
+  );
+  const visibleAssessments = useMemo(
     () =>
       assessments.filter(
         (assessment) =>
-          assessment.active &&
-          (selectedClassId === "all" || assessment.classId === selectedClassId),
+          selectedClassId === "all" || assessment.classId === selectedClassId,
       ),
     [assessments, selectedClassId],
   );
@@ -199,6 +217,67 @@ export default function TeacherDashboardPage() {
     }
   };
 
+  const activateAssessment = async (assessment: TeacherAssessment) => {
+    setChangingAssessmentId(assessment.id);
+    try {
+      const result = await activateTeacherAssessment({ assessmentId: assessment.id });
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      const loaded = await loadTeacherAssessments();
+      if (loaded.error) {
+        setError(loaded.error);
+        return;
+      }
+      setAssessments(loaded.assessments);
+      window.localStorage.setItem(
+        teacherAssessmentsStorageKey,
+        JSON.stringify(loaded.assessments),
+      );
+      setError("");
+    } catch (activateError) {
+      setError(
+        activateError instanceof Error
+          ? `Could not activate ${assessment.title}: ${activateError.message}`
+          : `Could not activate ${assessment.title}.`,
+      );
+    } finally {
+      setChangingAssessmentId("");
+    }
+  };
+
+  const closeAssessment = async (assessment: TeacherAssessment) => {
+    if (!window.confirm(`End "${assessment.title}" for all students now?`)) return;
+    setChangingAssessmentId(assessment.id);
+    try {
+      const result = await endTeacherAssessment({ assessmentId: assessment.id });
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      const loaded = await loadTeacherAssessments();
+      if (loaded.error) {
+        setError(loaded.error);
+        return;
+      }
+      setAssessments(loaded.assessments);
+      window.localStorage.setItem(
+        teacherAssessmentsStorageKey,
+        JSON.stringify(loaded.assessments),
+      );
+      setError("");
+    } catch (endError) {
+      setError(
+        endError instanceof Error
+          ? `Could not end ${assessment.title}: ${endError.message}`
+          : `Could not end ${assessment.title}.`,
+      );
+    } finally {
+      setChangingAssessmentId("");
+    }
+  };
+
   const copyLocation = async (attempt: LiveAttempt) => {
     if (!attempt.location) return;
     const coordinates = [
@@ -227,7 +306,7 @@ export default function TeacherDashboardPage() {
           <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">Teacher</p>
           <h1 className="mt-2 text-3xl font-semibold text-white">Teaching dashboard</h1>
           <p className="mt-2 text-slate-400">
-            Students appear here after they start an active test or paper.
+            Activate one of your tests to monitor students taking it.
           </p>
         </div>
         <label className="text-sm font-medium text-slate-300">
@@ -265,8 +344,14 @@ export default function TeacherDashboardPage() {
       <section>
         <div className="mb-4 flex items-baseline justify-between gap-4">
           <div>
-            <h2 className="text-xl font-semibold text-white">Live assessments</h2>
-            <p className="mt-1 text-sm text-slate-400">In-progress and ended attempts remain visible here.</p>
+            <h2 className="text-xl font-semibold text-white">
+              {activeAssessments.length ? "Current assessment" : "Your tests and papers"}
+            </h2>
+            <p className="mt-1 text-sm text-slate-400">
+              {activeAssessments.length
+                ? "Students taking or completing this assessment are shown below."
+                : "Choose one assessment to make it available to students."}
+            </p>
           </div>
           <span className="text-xs text-slate-500">Updates every 5 seconds</span>
         </div>
@@ -297,9 +382,19 @@ export default function TeacherDashboardPage() {
                         {assessment.subject}
                       </p>
                     </div>
-                    <span className="rounded-full bg-emerald-300/10 px-3 py-1 text-xs font-semibold text-emerald-200">
-                      {inProgressCount} in progress · {startedStudents.length} attempts
-                    </span>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="rounded-full bg-emerald-300/10 px-3 py-1 text-xs font-semibold text-emerald-200">
+                        {inProgressCount} in progress · {startedStudents.length} attempts
+                      </span>
+                      <button
+                        className="rounded-lg border border-rose-300/30 px-3 py-2 text-sm font-semibold text-rose-200 hover:bg-rose-300/10 disabled:opacity-50"
+                        disabled={changingAssessmentId === assessment.id}
+                        onClick={() => void closeAssessment(assessment)}
+                        type="button"
+                      >
+                        {changingAssessmentId === assessment.id ? "Ending..." : "End test"}
+                      </button>
+                    </div>
                   </div>
 
                   {startedStudents.length ? (
@@ -312,9 +407,22 @@ export default function TeacherDashboardPage() {
                           <div>
                             <p className="font-medium text-white">{attempt.name}</p>
                             <p className="mt-1 text-sm text-slate-400">
-                              {attempt.rollNumber} · {attempt.status === "in_progress" ? "In progress" : `Ended${attempt.endReason ? `: ${attempt.endReason.replace(/-/g, " ")}` : ""}`}
-                              {attempt.startedAt ? ` · Started ${new Date(attempt.startedAt).toLocaleTimeString()}` : ""}
+                              {attempt.rollNumber} · Attempt {attempt.attemptNumber} of {attempt.attemptCount} ·{" "}
+                              {attempt.status === "in_progress"
+                                ? "In progress"
+                                : attempt.status === "completed"
+                                  ? "Completed"
+                                  : attempt.status === "closed"
+                                    ? "Ended by teacher"
+                                    : `Ended${attempt.endReason ? `: ${attempt.endReason.replace(/-/g, " ")}` : ""}`}
+                              {attempt.startedAt ? ` · Started ${new Date(attempt.startedAt).toLocaleString()}` : ""}
                             </p>
+                            {attempt.score !== null && attempt.totalQuestions !== null ? (
+                              <p className="mt-1 text-sm font-semibold text-cyan-200">
+                                Score: {attempt.score} / {attempt.totalQuestions}
+                                {attempt.percentage !== null ? ` (${attempt.percentage}%)` : ""}
+                              </p>
+                            ) : null}
                             {attempt.remainingSeconds !== null ? (
                               <p className="mt-1 text-xs text-cyan-200">
                                 Time remaining: {Math.floor(attempt.remainingSeconds / 60)}m {attempt.remainingSeconds % 60}s
@@ -380,9 +488,51 @@ export default function TeacherDashboardPage() {
               );
             })}
           </div>
+        ) : visibleAssessments.length ? (
+          <div className="grid gap-4 md:grid-cols-2">
+            {visibleAssessments.map((assessment) => {
+              const classGroup = classes.find((item) => item.id === assessment.classId);
+              return (
+                <article
+                  className="rounded-2xl border border-white/10 bg-white/[0.05] p-5"
+                  key={assessment.id}
+                >
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
+                        {assessment.kind}
+                      </p>
+                      <h3 className="mt-2 text-lg font-semibold text-white">{assessment.title}</h3>
+                      <p className="mt-1 text-sm text-slate-400">
+                        {classGroup ? `${classGroup.name} — Section ${classGroup.section} · ` : ""}
+                        {assessment.subject}
+                      </p>
+                      <p className="mt-3 text-xs text-slate-500">
+                        {assessment.attemptCount ?? 0} student attempts recorded
+                      </p>
+                    </div>
+                    <Link
+                      className="shrink-0 rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-cyan-100 hover:border-cyan-300/40"
+                      href={`/teacher/scores?assessmentId=${encodeURIComponent(assessment.id)}`}
+                    >
+                      Scores
+                    </Link>
+                  </div>
+                  <button
+                    className="mt-5 w-full rounded-xl bg-cyan-300 px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:cursor-wait disabled:opacity-50"
+                    disabled={changingAssessmentId === assessment.id}
+                    onClick={() => void activateAssessment(assessment)}
+                    type="button"
+                  >
+                    {changingAssessmentId === assessment.id ? "Activating..." : "Activate test"}
+                  </button>
+                </article>
+              );
+            })}
+          </div>
         ) : (
           <p className="rounded-2xl border border-dashed border-white/15 p-10 text-center text-sm text-slate-400">
-            No active tests or papers. Activate an assessment from Add Tests/Papers first.
+            No tests or papers have been created yet. Add one from Add Tests/Papers.
           </p>
         )}
       </section>

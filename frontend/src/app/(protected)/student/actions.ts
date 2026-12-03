@@ -3,7 +3,11 @@
 import { AccountModel } from "@backend/models/account.model";
 import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db/mongodb";
-import type { TeacherAssessment, TeacherMcq } from "@/lib/teacher-data";
+import type {
+  StudentAttempt,
+  TeacherAssessment,
+  TeacherMcq,
+} from "@/lib/teacher-data";
 import { z } from "zod";
 
 type StudentProfile = {
@@ -27,6 +31,7 @@ function localStudentDataFallback() {
     student: null,
     assessments: [] as TeacherAssessment[],
     mcqs: [] as TeacherMcq[],
+    attempts: [] as StudentAttempt[],
   };
 }
 
@@ -39,6 +44,7 @@ export async function loadStudentAssessmentData() {
       student: null,
       assessments: [] as TeacherAssessment[],
       mcqs: [] as TeacherMcq[],
+      attempts: [] as StudentAttempt[],
     };
   }
 
@@ -65,6 +71,7 @@ export async function loadStudentAssessmentData() {
       student: null,
       assessments: [] as TeacherAssessment[],
       mcqs: [] as TeacherMcq[],
+      attempts: [] as StudentAttempt[],
     };
   }
 
@@ -88,6 +95,122 @@ export async function loadStudentAssessmentData() {
         .sort({ createdAt: 1 })
         .toArray()
     : [];
+  const storedAttempts = await database.collection("teacher_assessment_attempts").find({
+    schoolId: account.schoolId,
+    studentId: session.user.id,
+  }).sort({ startedAt: -1 }).toArray();
+  const historyAssessmentIds = [
+    ...new Set(storedAttempts.map((attempt) => String(attempt.assessmentId))),
+  ];
+  const historyAssessments = historyAssessmentIds.length
+    ? await database.collection("teacher_assessments").find({
+        schoolId: account.schoolId,
+        id: { $in: historyAssessmentIds },
+      }).toArray()
+    : [];
+  const historyTitles = new Map(
+    historyAssessments.map((assessment) => [
+      String(assessment.id),
+      String(assessment.title),
+    ]),
+  );
+  const historyMcqs = historyAssessmentIds.length
+    ? await database.collection("teacher_mcqs").find({
+        schoolId: account.schoolId,
+        assessmentId: { $in: historyAssessmentIds },
+      }).toArray()
+    : [];
+  const historyQuestionsByAssessment = new Map<string, typeof historyMcqs>();
+  for (const mcq of historyMcqs) {
+    const assessmentId = String(mcq.assessmentId);
+    historyQuestionsByAssessment.set(assessmentId, [
+      ...(historyQuestionsByAssessment.get(assessmentId) ?? []),
+      mcq,
+    ]);
+  }
+  const legacyAttemptNumbers = new Map<string, number>();
+  const attemptCountsByAssessment = new Map<string, number>();
+  for (const attempt of storedAttempts) {
+    const assessmentId = String(attempt.assessmentId);
+    attemptCountsByAssessment.set(
+      assessmentId,
+      (attemptCountsByAssessment.get(assessmentId) ?? 0) + 1,
+    );
+  }
+  const studentAttempts: StudentAttempt[] = storedAttempts.map((attempt) => {
+    const assessmentId = String(attempt.assessmentId);
+    const attemptNumber =
+      typeof attempt.attemptNumber === "number"
+        ? attempt.attemptNumber
+        : (legacyAttemptNumbers.get(assessmentId) ?? 0) + 1;
+    legacyAttemptNumbers.set(assessmentId, attemptNumber);
+    const answers =
+      attempt.answers &&
+      typeof attempt.answers === "object" &&
+      !Array.isArray(attempt.answers)
+        ? (attempt.answers as Record<string, number>)
+        : {};
+    const questions = historyQuestionsByAssessment.get(assessmentId) ?? [];
+    const score =
+      typeof attempt.score === "number"
+        ? attempt.score
+        : questions.reduce(
+            (total, question) =>
+              total +
+              (typeof question.correctOption === "number" &&
+              answers[String(question.id)] === question.correctOption
+                ? 1
+                : 0),
+            0,
+          );
+    const endedAt = attempt.endedAt ?? attempt.updatedAt ?? attempt.startedAt;
+    const status = String(attempt.status);
+    const reason =
+      attempt.endReason === "keyboard" ||
+      attempt.endReason === "mouse-left" ||
+      attempt.endReason === "time-ended" ||
+      attempt.endReason === "teacher-ended"
+        ? attempt.endReason
+        : status === "completed"
+          ? "completed"
+          : status === "closed"
+            ? "teacher-ended"
+            : "time-ended";
+    return {
+      id: String(attempt._id),
+      assessmentId,
+      assessmentTitle:
+        typeof attempt.assessmentTitle === "string"
+          ? attempt.assessmentTitle
+          : historyTitles.get(assessmentId) ?? "Assessment",
+      studentRollNumber: account.rollNumber ?? "",
+      answers,
+      score,
+      totalQuestions:
+        typeof attempt.totalQuestions === "number"
+          ? attempt.totalQuestions
+          : questions.length,
+      percentage:
+        typeof attempt.percentage === "number"
+          ? attempt.percentage
+          : questions.length
+            ? Math.round((score / questions.length) * 100)
+            : 0,
+      submittedAt:
+        endedAt instanceof Date ? endedAt.toISOString() : String(endedAt ?? ""),
+      reason,
+      attemptNumber,
+      attemptCount: attemptCountsByAssessment.get(assessmentId) ?? 1,
+      status:
+        status === "in_progress" ||
+        status === "completed" ||
+        status === "interrupted" ||
+        status === "expired" ||
+        status === "closed"
+          ? status
+          : "interrupted",
+    };
+  });
 
   const student: StudentProfile = {
     name: account.name,
@@ -121,6 +244,7 @@ export async function loadStudentAssessmentData() {
       correctOption:
         typeof mcq.correctOption === "number" ? mcq.correctOption : undefined,
     })),
+    attempts: studentAttempts,
   };
 }
 
@@ -172,18 +296,23 @@ export async function startStudentAssessment(input: unknown) {
   }
 
   const attempts = database.collection("teacher_assessment_attempts");
-  const existingAttempt = await attempts.findOne({
+  await attempts.createIndex(
+    { schoolId: 1, assessmentId: 1, studentId: 1 },
+    {
+      unique: true,
+      partialFilterExpression: { status: "in_progress" },
+      name: "one_in_progress_attempt_per_student_assessment",
+    },
+  );
+  const existingAttempt = await attempts.find({
     schoolId: account.schoolId,
     assessmentId: parsed.data.assessmentId,
     studentId: session.user.id,
-  });
+    status: { $in: ["in_progress", "interrupted"] },
+  }).sort({ startedAt: -1 }).limit(1).next();
   if (existingAttempt) {
     if (existingAttempt.status !== "in_progress") {
-      return {
-        error: existingAttempt.status === "interrupted"
-          ? "Your teacher must restart this assessment before you can continue."
-          : "This assessment has already ended.",
-      };
+      return { error: "Your teacher must restart this assessment before you can continue." };
     }
 
     const now = new Date();
@@ -248,32 +377,41 @@ export async function startStudentAssessment(input: unknown) {
         capturedAt: loginLocation.capturedAt.toISOString(),
       }
     : parsed.data.location ?? null;
-  await attempts.updateOne(
-    {
+  const previousAttemptCount = await attempts.countDocuments({
+    schoolId: account.schoolId,
+    assessmentId: parsed.data.assessmentId,
+    studentId: session.user.id,
+  });
+  try {
+    await attempts.insertOne({
       schoolId: account.schoolId,
       assessmentId: parsed.data.assessmentId,
+      assessmentTitle: String(assessment.title),
       studentId: session.user.id,
-    },
-    {
-      $set: {
-        status: "in_progress",
-        startedAt,
-        updatedAt: startedAt,
-        remainingSeconds: durationMinutes * 60,
-        questionIndex: 0,
-        answers: {},
-        location: attemptLocation,
-      },
-      $setOnInsert: {
-        schoolId: account.schoolId,
-        assessmentId: parsed.data.assessmentId,
-        studentId: session.user.id,
-        studentRollNumber: account.rollNumber,
-        createdAt: startedAt,
-      },
-    },
-    { upsert: true },
-  );
+      studentRollNumber: account.rollNumber,
+      attemptNumber: previousAttemptCount + 1,
+      status: "in_progress",
+      startedAt,
+      updatedAt: startedAt,
+      remainingSeconds: durationMinutes * 60,
+      questionIndex: 0,
+      answers: {},
+      location: attemptLocation,
+      createdAt: startedAt,
+    });
+  } catch (error) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === 11000
+    ) {
+      return {
+        error: "An attempt is already active in another browser. Refresh to continue it.",
+      };
+    }
+    throw error;
+  }
   return {
     error: null,
     startedAt: startedAt.toISOString(),
@@ -338,12 +476,35 @@ export async function finishStudentAssessment(input: unknown) {
       : remainingSeconds > 0
         ? "interrupted"
         : "expired";
+  const questions = await database.collection("teacher_mcqs").find(
+    {
+      schoolId: session.user.schoolId,
+      assessmentId: parsed.data.assessmentId,
+    },
+    { projection: { id: 1, correctOption: 1 } },
+  ).toArray();
+  const score = questions.reduce(
+    (total, question) =>
+      total +
+      (typeof question.correctOption === "number" &&
+      parsed.data.answers[String(question.id)] === question.correctOption
+        ? 1
+        : 0),
+    0,
+  );
+  const percentage = questions.length
+    ? Math.round((score / questions.length) * 100)
+    : 0;
   const result = await attempts.updateOne(
     filter,
     {
       $set: {
         status,
         endReason: parsed.data.reason,
+        assessmentTitle: String(assessment?.title ?? attempt.assessmentTitle ?? "Assessment"),
+        score,
+        totalQuestions: questions.length,
+        percentage,
         remainingSeconds,
         answers: parsed.data.answers,
         questionIndex: parsed.data.questionIndex,
@@ -356,6 +517,74 @@ export async function finishStudentAssessment(input: unknown) {
     return { error: "Your in-progress assessment could not be found." };
   }
   return { error: null };
+}
+
+export async function saveStudentAssessmentProgress(input: unknown) {
+  const session = await auth();
+  if (session?.user.role !== "student" || !session.user.schoolId) {
+    return { error: "Unauthorized." };
+  }
+  const parsed = z.object({
+    assessmentId: z.string().min(1),
+    answers: z.record(z.string(), z.number().int().min(0).max(3)),
+    questionIndex: z.number().int().min(0).max(1000),
+  }).safeParse(input);
+  if (!parsed.success) {
+    return { error: "Invalid assessment progress." };
+  }
+  if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
+    return { error: null };
+  }
+
+  const result = await (await getDatabase())
+    .collection("teacher_assessment_attempts")
+    .updateOne(
+      {
+        schoolId: session.user.schoolId,
+        assessmentId: parsed.data.assessmentId,
+        studentId: session.user.id,
+        status: "in_progress",
+      },
+      {
+        $set: {
+          answers: parsed.data.answers,
+          questionIndex: parsed.data.questionIndex,
+          updatedAt: new Date(),
+        },
+      },
+    );
+  return result.matchedCount
+    ? { error: null }
+    : { error: "This assessment has ended and can no longer be changed." };
+}
+
+export async function loadStudentAttemptStatus(input: unknown) {
+  const session = await auth();
+  if (session?.user.role !== "student" || !session.user.schoolId) {
+    return { error: "Unauthorized.", status: null };
+  }
+  const parsed = z.object({ assessmentId: z.string().min(1) }).safeParse(input);
+  if (!parsed.success) {
+    return { error: "Invalid assessment.", status: null };
+  }
+  if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
+    return { error: null, status: "in_progress" };
+  }
+
+  const attempt = await (await getDatabase())
+    .collection("teacher_assessment_attempts")
+    .findOne(
+      {
+        schoolId: session.user.schoolId,
+        assessmentId: parsed.data.assessmentId,
+        studentId: session.user.id,
+      },
+      { projection: { status: 1 }, sort: { startedAt: -1 } },
+    );
+  return {
+    error: null,
+    status: typeof attempt?.status === "string" ? attempt.status : null,
+  };
 }
 
 export async function loadStudentRestartRequest() {

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { ErrorMessage, Field, Form, Formik } from "formik";
 import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
@@ -72,7 +73,6 @@ export default function TeacherTestsPage() {
   const [notice, setNotice] = useState("");
   const [assessments, setAssessments] = useState<TeacherAssessment[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [savingAssessmentId, setSavingAssessmentId] = useState<string | null>(null);
 
   useEffect(() => {
     const storedTeachers = normalizeTeachers(readStoredData(teachersStorageKey, defaultTeachers));
@@ -180,43 +180,6 @@ export default function TeacherTestsPage() {
       setFormValues((current) => ({ ...current, title: "" }));
     }
     setNotice(`${assessment.kind === "test" ? "Test" : "Paper"} deleted.`);
-  };
-
-  const toggleActive = async (assessment: TeacherAssessment) => {
-    const updatedAssessment = {
-      ...assessment,
-      durationMinutes: assessment.durationMinutes ?? 45,
-      createdAt: assessment.createdAt || new Date().toISOString(),
-      active: !assessment.active,
-    };
-    setSavingAssessmentId(assessment.id);
-    try {
-      const result = await saveTeacherAssessment(updatedAssessment);
-      if (result.error) {
-        setNotice(`Could not update ${assessment.title}: ${result.error}`);
-        return;
-      }
-
-      const nextAssessments = assessments.map((item) =>
-        item.id === assessment.id ? updatedAssessment : item,
-      );
-      setAssessments(nextAssessments);
-      window.localStorage.setItem(
-        teacherAssessmentsStorageKey,
-        JSON.stringify(nextAssessments),
-      );
-      setNotice(
-        `${assessment.title} is now ${updatedAssessment.active ? "active" : "inactive"} for students.`,
-      );
-    } catch (error) {
-      setNotice(
-        error instanceof Error
-          ? `Could not update ${assessment.title}: ${error.message}`
-          : `Could not update ${assessment.title}.`,
-      );
-    } finally {
-      setSavingAssessmentId(null);
-    }
   };
 
   return (
@@ -386,16 +349,15 @@ export default function TeacherTestsPage() {
                         <h3 className="font-semibold text-white">{assessment.title}</h3>
                       </div>
                       <p className="mt-2 text-sm text-slate-400">{assessmentClass?.name ?? "Assigned class"} · {assessment.subject} · Answers {assessment.showAnswers ? "shown" : "hidden"}</p>
+                      <p className="mt-1 text-xs text-slate-500">{assessment.attemptCount ?? 0} student attempts recorded</p>
                     </div>
                     <div className="flex shrink-0 gap-2">
-                      <button
-                        className={`rounded-lg border px-3 py-2 text-sm font-semibold ${assessment.active ? "border-emerald-300/40 bg-emerald-300/10 text-emerald-200" : "border-cyan-300/30 bg-cyan-300/10 text-cyan-100"}`}
-                        disabled={savingAssessmentId === assessment.id}
-                        onClick={() => toggleActive(assessment)}
-                        type="button"
+                      <Link
+                        className="rounded-lg border border-cyan-300/30 bg-cyan-300/10 px-3 py-2 text-sm font-semibold text-cyan-100 hover:border-cyan-300/60"
+                        href={`/teacher/scores?assessmentId=${encodeURIComponent(assessment.id)}`}
                       >
-                        {savingAssessmentId === assessment.id ? "Saving..." : assessment.active ? "Deactivate" : "Activate"}
-                      </button>
+                        Student scores
+                      </Link>
                       <button className="rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-slate-200 hover:border-cyan-300/40 hover:text-white" onClick={() => editAssessment(assessment)} type="button">Edit</button>
                       <button className="rounded-lg border border-rose-300/20 px-3 py-2 text-sm font-semibold text-rose-200 hover:border-rose-300/50" onClick={() => deleteAssessment(assessment)} type="button">Delete</button>
                     </div>

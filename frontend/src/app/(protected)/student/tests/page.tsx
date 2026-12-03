@@ -19,8 +19,10 @@ import {
 } from "@/lib/teacher-data";
 import {
   finishStudentAssessment,
+  loadStudentAttemptStatus,
   loadStudentAssessmentData,
   loadStudentRestartRequest,
+  saveStudentAssessmentProgress,
   startStudentAssessment,
 } from "../actions";
 
@@ -63,6 +65,7 @@ export default function StudentTestsPage() {
   const [student, setStudent] = useState<Pick<SchoolStudent, "name" | "rollNumber" | "classId"> | null>(null);
   const [dataLoaded, setDataLoaded] = useState(false);
   const [loadError, setLoadError] = useState("");
+  const [progressError, setProgressError] = useState("");
   const [assessments, setAssessments] = useState<TeacherAssessment[]>([]);
   const [mcqs, setMcqs] = useState<TeacherMcq[]>([]);
   const [attempts, setAttempts] = useState<StudentAttempt[]>([]);
@@ -116,12 +119,13 @@ export default function StudentTestsPage() {
       }
 
       setLoadError("");
-      setAttempts(localAttempts);
       if (result.source === "local") {
+        setAttempts(localAttempts);
         setStudent(currentStudent);
         setAssessments(localAssessments);
         setMcqs(localMcqs);
       } else {
+        setAttempts(result.attempts);
         setStudent(result.student);
         setAssessments(result.assessments);
         setMcqs(result.mcqs);
@@ -183,15 +187,47 @@ export default function StudentTestsPage() {
       percentage,
       submittedAt: new Date().toISOString(),
       reason,
+      attemptNumber:
+        readStoredData<StudentAttempt[]>(studentAttemptsStorageKey, []).filter(
+          (item) =>
+            item.assessmentId === assessment.id &&
+            item.studentRollNumber === (student?.rollNumber ?? "DEMO-001"),
+        ).length + 1,
+      attemptCount:
+        readStoredData<StudentAttempt[]>(studentAttemptsStorageKey, []).filter(
+          (item) =>
+            item.assessmentId === assessment.id &&
+            item.studentRollNumber === (student?.rollNumber ?? "DEMO-001"),
+        ).length + 1,
+      status:
+        reason === "completed"
+          ? "completed"
+          : timeLeft > 0
+            ? "interrupted"
+            : "expired",
+      totalQuestions: assessmentMcqs.length,
+      assessmentTitle: assessment.title,
     };
     const nextAttempts = [
-      ...readStoredData<StudentAttempt[]>(studentAttemptsStorageKey, []).filter(
-        (item) => !(item.assessmentId === assessment.id && item.studentRollNumber === attempt.studentRollNumber),
-      ),
+      ...readStoredData<StudentAttempt[]>(studentAttemptsStorageKey, []),
       attempt,
     ];
     window.localStorage.setItem(studentAttemptsStorageKey, JSON.stringify(nextAttempts));
-    setAttempts(nextAttempts);
+    try {
+      const history = await loadStudentAssessmentData();
+      setAttempts(
+        !history.error && history.source === "database"
+          ? history.attempts
+          : nextAttempts,
+      );
+    } catch (error) {
+      setAttempts(nextAttempts);
+      setLoadError(
+        error instanceof Error
+          ? `Attempt saved, but history could not be refreshed: ${error.message}`
+          : "Attempt saved, but history could not be refreshed.",
+      );
+    }
     setActiveAssessment(null);
     setStarted(false);
     remainingSecondsRef.current = 0;
@@ -219,6 +255,69 @@ export default function StudentTestsPage() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [started, activeAssessment, submitAttempt]);
+
+  useEffect(() => {
+    if (!started || !activeAssessment) return;
+    const timeout = window.setTimeout(() => {
+      void saveStudentAssessmentProgress({
+        assessmentId: activeAssessment.id,
+        answers,
+        questionIndex,
+      }).then((result) => {
+        setProgressError(result.error ?? "");
+      }).catch((error: unknown) => {
+        setProgressError(
+          error instanceof Error
+            ? `Could not save your test progress: ${error.message}`
+            : "Could not save your test progress.",
+        );
+      });
+    }, 350);
+    return () => window.clearTimeout(timeout);
+  }, [activeAssessment, answers, questionIndex, started]);
+
+  useEffect(() => {
+    if (!started || mode !== "exam" || !activeAssessment) return;
+    let cancelled = false;
+    let checking = false;
+    const checkAssessmentStatus = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const status = await loadStudentAttemptStatus({
+          assessmentId: activeAssessment.id,
+        });
+        if (cancelled || status.error || status.status !== "closed") return;
+        const history = await loadStudentAssessmentData();
+        if (cancelled) return;
+        if (history.error) {
+          setLoadError(history.error);
+        } else if (history.source === "database") {
+          setAttempts(history.attempts);
+        }
+        attemptEndingRef.current = true;
+        mouseWarningRef.current = false;
+        setActiveAssessment(null);
+        setStarted(false);
+        router.replace("/student/tests?mode=taken");
+      } catch (error) {
+        if (!cancelled) {
+          setProgressError(
+            error instanceof Error
+              ? `Could not check whether the assessment is still active: ${error.message}`
+              : "Could not check whether the assessment is still active.",
+          );
+        }
+      } finally {
+        checking = false;
+      }
+    };
+    const interval = window.setInterval(() => void checkAssessmentStatus(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [activeAssessment, mode, router, started]);
 
   useEffect(() => {
     if (!started || mode !== "exam") return;
@@ -393,6 +492,11 @@ export default function StudentTestsPage() {
   if (activeAssessment && started) {
     return (
       <div className="mx-auto max-w-3xl">
+        {progressError ? (
+          <p className="mb-4 rounded-xl border border-amber-300/20 bg-amber-300/10 px-4 py-3 text-sm text-amber-100" role="status">
+            {progressError}
+          </p>
+        ) : null}
         <div className="fixed right-6 top-24 z-40 rounded-xl border border-cyan-300/30 bg-slate-950/95 px-4 py-3 shadow-2xl">
           <p className="text-xs uppercase tracking-wider text-slate-400">Time left</p>
           <p className="mt-1 font-mono text-2xl font-bold text-cyan-200">
@@ -475,7 +579,22 @@ export default function StudentTestsPage() {
         <div className="mt-8 grid gap-5 md:grid-cols-2">
           {takenAttempts.map((attempt) => {
             const assessment = assessments.find((item) => item.id === attempt.assessmentId);
-            return <article className="rounded-2xl border border-white/10 bg-white/[0.05] p-5" key={attempt.id}><p className="text-xs uppercase tracking-wider text-indigo-300">{attempt.reason}</p><h2 className="mt-2 text-lg font-semibold text-white">{assessment?.title ?? "Test"}</h2><p className="mt-3 text-3xl font-bold text-cyan-200">{attempt.percentage}%</p><p className="mt-1 text-sm text-slate-400">{attempt.score} correct answers</p></article>;
+            return (
+              <article className="rounded-2xl border border-white/10 bg-white/[0.05] p-5" key={attempt.id}>
+                <p className="text-xs font-semibold uppercase tracking-wider text-indigo-300">
+                  Attempt {attempt.attemptNumber ?? 1} of {attempt.attemptCount ?? attempt.attemptNumber ?? 1} ·{" "}
+                  {(attempt.status ?? attempt.reason).replace(/-/g, " ")}
+                </p>
+                <h2 className="mt-2 text-lg font-semibold text-white">
+                  {attempt.assessmentTitle ?? assessment?.title ?? "Test"}
+                </h2>
+                <p className="mt-3 text-3xl font-bold text-cyan-200">{attempt.percentage}%</p>
+                <p className="mt-1 text-sm text-slate-400">
+                  {attempt.score} / {attempt.totalQuestions ?? "—"} correct ·{" "}
+                  {attempt.submittedAt ? new Date(attempt.submittedAt).toLocaleString() : "Date unavailable"}
+                </p>
+              </article>
+            );
           })}
           {!takenAttempts.length ? <div className="rounded-2xl border border-dashed border-white/15 p-12 text-center md:col-span-2"><p className="font-semibold text-white">No taken tests</p><p className="mt-2 text-sm text-slate-400">Submitted attempts will appear here.</p></div> : null}
         </div>
