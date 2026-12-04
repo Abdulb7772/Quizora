@@ -9,6 +9,7 @@ import {
   getSchoolRollSlipDetails,
   deleteSchoolStudent,
   loadSchoolAdminStudents,
+  resetAllSchoolStudentPasswords,
   saveStudentAccount,
   uploadStudentPhoto,
 } from "@/app/(protected)/school-admin/students/actions";
@@ -58,45 +59,6 @@ type StudentFormValues = {
   profileImageUrl: string;
 };
 
-function classNumber(className: string) {
-  const numericPart = className.match(/\d+/)?.[0] ?? "0";
-  return numericPart.padStart(2, "0").slice(-2);
-}
-
-function sectionNumber(section: string) {
-  const normalizedSection = section.trim().toUpperCase();
-  const firstLetter = normalizedSection.charCodeAt(0);
-  const numericSection = firstLetter >= 65 && firstLetter <= 90
-    ? firstLetter - 64
-    : Number.parseInt(normalizedSection, 10) || 1;
-
-  return numericSection.toString().padStart(2, "0").slice(-2);
-}
-
-function nextRollNumber(
-  classGroup: SchoolClass,
-  students: SchoolStudent[],
-  editingStudentId: string | null,
-) {
-  const prefix = `${classNumber(classGroup.name)}${sectionNumber(classGroup.section)}`;
-  const sequenceNumbers = students
-    .filter(
-      (student) =>
-        student.id !== editingStudentId &&
-        student.classId === classGroup.id &&
-        student.rollNumber.startsWith(prefix),
-    )
-    .map((student) => Number.parseInt(student.rollNumber.slice(-3), 10))
-    .filter((sequence) => Number.isInteger(sequence));
-  const nextSequence = Math.max(110, ...sequenceNumbers) + 1;
-
-  if (nextSequence > 999) {
-    throw new Error("This class has reached its roll number limit.");
-  }
-
-  return `${prefix}${nextSequence.toString().padStart(3, "0")}`;
-}
-
 export default function StudentsPage() {
   const [students, setStudents] = useState<SchoolStudent[]>([]);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
@@ -104,6 +66,10 @@ export default function StudentsPage() {
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<StudentFormValues | null>(null);
   const [selectedClassId, setSelectedClassId] = useState("all");
+  const [resettingAll, setResettingAll] = useState(false);
+  const [resetCredentials, setResetCredentials] = useState<
+    Array<{ name: string; email: string; rollNumber: string; password: string }>
+  >([]);
 
   useEffect(() => {
     void Promise.all([
@@ -183,6 +149,42 @@ export default function StudentsPage() {
     } catch (error) {
       console.error("Student account could not be removed:", error);
       showError("Student account could not be removed.");
+    }
+  };
+
+  const resetAllPasswords = async () => {
+    if (!window.confirm("Reset the password for every active student in your school? Their current passwords will stop working.")) {
+      return;
+    }
+    setResettingAll(true);
+    try {
+      const result = await resetAllSchoolStudentPasswords();
+      setResetCredentials(result.credentials);
+      if (result.credentials.length) {
+        const passwordsByEmail = new Map(
+          result.credentials.map((credential) => [
+            credential.email.toLowerCase(),
+            credential.password,
+          ]),
+        );
+        setStudents((current) =>
+          current.map((student) => ({
+            ...student,
+            portalPassword:
+              passwordsByEmail.get(student.email.toLowerCase()) ?? "",
+          })),
+        );
+      }
+      if (result.error) {
+        showError(result.error);
+      } else {
+        showConfirmation("All active student passwords were reset. Copy or download the credentials now.");
+      }
+    } catch (error) {
+      console.error("Student passwords could not be reset:", error);
+      showError("Student passwords could not be reset.");
+    } finally {
+      setResettingAll(false);
     }
   };
 
@@ -386,7 +388,47 @@ export default function StudentsPage() {
         >
           + Add new student
         </button>
+        <button
+          className="rounded-xl border border-amber-300/30 bg-amber-300/10 px-4 py-3 text-sm font-bold text-amber-100 transition hover:bg-amber-300/20 disabled:cursor-wait disabled:opacity-60"
+          disabled={resettingAll || students.length === 0}
+          onClick={() => void resetAllPasswords()}
+          type="button"
+        >
+          {resettingAll ? "Resetting passwords..." : "Reset all passwords"}
+        </button>
       </div>
+
+      {resetCredentials.length ? (
+        <section className="mt-6 rounded-2xl border border-amber-300/25 bg-amber-300/[0.06] p-5">
+          <h2 className="font-semibold text-amber-100">New student passwords</h2>
+          <p className="mt-1 text-sm text-amber-100/70">
+            These credentials are shown only for this session. Download or securely copy them before leaving this page.
+          </p>
+          <div className="mt-4 max-h-80 overflow-auto rounded-xl border border-white/10">
+            <table className="w-full min-w-[640px] text-left text-sm">
+              <thead className="sticky top-0 bg-slate-950 text-xs uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th className="px-4 py-3">Student</th>
+                  <th className="px-4 py-3">Roll number</th>
+                  <th className="px-4 py-3">New password</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {resetCredentials.map((credential) => (
+                  <tr key={credential.email}>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-white">{credential.name}</p>
+                      <p className="text-xs text-slate-400">{credential.email}</p>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-cyan-100">{credential.rollNumber}</td>
+                    <td className="px-4 py-3 font-mono text-amber-100">{credential.password}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
 
       {students.length ? (
         <section className="mt-8 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.05] shadow-xl shadow-slate-950/10 backdrop-blur-md">
@@ -474,38 +516,11 @@ export default function StudentsPage() {
               const existingStudent = students.find(
                 (student) => student.id === editingStudentId,
               );
-              let generatedRollNumber: string;
-              try {
-                generatedRollNumber =
-                  existingStudent?.classId === values.classId
-                    ? existingStudent.rollNumber
-                    : nextRollNumber(selectedClass, students, editingStudentId);
-              } catch (generationError) {
-                setStatus(
-                  generationError instanceof Error
-                    ? generationError.message
-                    : "Could not generate a roll number.",
-                );
-                setSubmitting(false);
-                return;
-              }
-
-              const nextStudent: SchoolStudent = {
-                id: editingStudentId ?? "",
-                name: cleanName,
-                email: cleanEmail,
-                rollNumber: generatedRollNumber,
-                classId: values.classId,
-                subjects: values.subjects,
-                portalPassword: values.portalPassword || existingStudent?.portalPassword,
-                profileImageUrl: values.profileImageUrl || null,
-              };
 
               const accountResult = await saveStudentAccount({
                 ...(editingStudentId ? { accountId: editingStudentId } : {}),
                 name: cleanName,
                 email: cleanEmail,
-                rollNumber: generatedRollNumber,
                 classId: values.classId,
                 subjects: values.subjects,
                 ...(values.portalPassword ? { password: values.portalPassword } : {}),
@@ -513,12 +528,21 @@ export default function StudentsPage() {
                   ? { profileImageUrl: values.profileImageUrl }
                   : {}),
               });
-              if (accountResult.error || !accountResult.id) {
+              if (accountResult.error || !accountResult.id || !accountResult.rollNumber) {
                 setStatus(accountResult.error ?? "The student account could not be saved.");
                 setSubmitting(false);
                 return;
               }
-              nextStudent.id = accountResult.id;
+              const nextStudent: SchoolStudent = {
+                id: accountResult.id,
+                name: cleanName,
+                email: cleanEmail,
+                rollNumber: accountResult.rollNumber,
+                classId: values.classId,
+                subjects: values.subjects,
+                portalPassword: values.portalPassword || existingStudent?.portalPassword,
+                profileImageUrl: values.profileImageUrl || null,
+              };
 
               const nextStudents = editingStudentId
                 ? students.map((student) =>
@@ -535,28 +559,6 @@ export default function StudentsPage() {
               const selectedClass = classes.find(
                 (classGroup) => classGroup.id === values.classId,
               );
-              const existingStudent = students.find(
-                (student) => student.id === editingStudentId,
-              );
-              let rollPreview = "";
-              if (selectedClass) {
-                rollPreview =
-                  existingStudent?.classId === values.classId
-                    ? existingStudent.rollNumber
-                    : (() => {
-                        try {
-                          return nextRollNumber(
-                            selectedClass,
-                            students,
-                            editingStudentId,
-                          );
-                        } catch (error) {
-                          return error instanceof Error
-                            ? error.message
-                            : "Roll number unavailable.";
-                        }
-                      })();
-              }
 
               return (
                 <Form
@@ -699,8 +701,7 @@ export default function StudentsPage() {
                           </ErrorMessage>
                         </fieldset>
                         <p className="mt-1 text-xs text-cyan-200/70">
-                          Roll number will be generated automatically in sequence, starting with{" "}
-                          {rollPreview}.
+                          Roll number is assigned securely when the account is saved.
                         </p>
                         <p className="mt-2 text-xs text-cyan-200/70">
                           Login password is generated automatically and cannot be changed manually.

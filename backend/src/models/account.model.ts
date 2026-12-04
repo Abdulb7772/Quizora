@@ -95,6 +95,68 @@ export class AccountModel {
     );
   }
 
+  async allocateStudentRollNumber(
+    schoolId: string,
+    className: string,
+    section: string,
+  ): Promise<string> {
+    const classNumber = className.match(/\d+/)?.[0] ?? "0";
+    const normalizedSection = section.trim().toUpperCase();
+    const sectionCode = normalizedSection.charCodeAt(0);
+    const sectionNumber =
+      sectionCode >= 65 && sectionCode <= 90
+        ? sectionCode - 64
+        : Number.parseInt(normalizedSection, 10) || 1;
+    const prefix = `${classNumber.padStart(2, "0").slice(-2)}${sectionNumber
+      .toString()
+      .padStart(2, "0")
+      .slice(-2)}`;
+    const users = this.database.collection<UserRecord>("users");
+    const existing = await users.find(
+      {
+        schoolId,
+        role: "student",
+        rollNumber: { $regex: `^${prefix}\\d{3}$` },
+      },
+      { projection: { rollNumber: 1 } },
+    ).toArray();
+    const currentMaximum = existing.reduce((maximum, student) => {
+      const sequence = Number.parseInt(student.rollNumber?.slice(-3) ?? "", 10);
+      return Number.isInteger(sequence) ? Math.max(maximum, sequence) : maximum;
+    }, 110);
+
+    const counterId = `${schoolId}:${prefix}`;
+    const counters = this.database.collection<{ _id: string; sequence: number }>(
+      "student_roll_counters",
+    );
+    await counters.updateOne(
+      { _id: counterId },
+      { $max: { sequence: currentMaximum } },
+      { upsert: true },
+    );
+
+    for (;;) {
+      const counter = await counters.findOneAndUpdate(
+        { _id: counterId },
+        { $inc: { sequence: 1 } },
+        { returnDocument: "after" },
+      );
+      if (!counter || counter.sequence > 999) {
+        throw new Error("This class has reached its roll number limit.");
+      }
+
+      const rollNumber = `${prefix}${counter.sequence.toString().padStart(3, "0")}`;
+      const duplicate = await users.findOne({
+        schoolId,
+        role: "student",
+        rollNumber,
+      });
+      if (!duplicate) {
+        return rollNumber;
+      }
+    }
+  }
+
   async create(account: NewAccount): Promise<StoredAccount> {
     const result = await this.database
       .collection<UserRecord>("users")
@@ -375,6 +437,22 @@ export class AccountModel {
       { $set: { passwordHash } },
     );
 
+    return result.matchedCount === 1;
+  }
+
+  async updateStudentPasswordForSchool(
+    id: string,
+    schoolId: string,
+    passwordHash: string,
+  ): Promise<boolean> {
+    if (!ObjectId.isValid(id)) {
+      return false;
+    }
+
+    const result = await this.database.collection<UserRecord>("users").updateOne(
+      { _id: new ObjectId(id), role: "student", schoolId, isActive: true },
+      { $set: { passwordHash } },
+    );
     return result.matchedCount === 1;
   }
 }

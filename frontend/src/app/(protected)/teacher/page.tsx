@@ -14,6 +14,7 @@ import {
   loadTeacherAssignmentContext,
   loadTeacherAssessments,
   restartTeacherAssessmentAttempt,
+  suspendTeacherAssessmentAttempt,
 } from "./tests/db-actions";
 
 type LiveAttempt = {
@@ -26,6 +27,7 @@ type LiveAttempt = {
   endReason: string | null;
   attemptNumber: number;
   attemptCount: number;
+  canRestart: boolean;
   score: number | null;
   totalQuestions: number | null;
   percentage: number | null;
@@ -51,6 +53,7 @@ export default function TeacherDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [restartingAttemptId, setRestartingAttemptId] = useState("");
+  const [suspendingAttemptId, setSuspendingAttemptId] = useState("");
   const [changingAssessmentId, setChangingAssessmentId] = useState("");
   const [copiedLocationId, setCopiedLocationId] = useState("");
 
@@ -155,6 +158,9 @@ export default function TeacherDashboardPage() {
   );
 
   const restartAttempt = async (attemptId: string) => {
+    if (!window.confirm("Restart this student's test from the beginning with a fresh shuffle and full time?")) {
+      return;
+    }
     setRestartingAttemptId(attemptId);
     try {
       const result = await restartTeacherAssessmentAttempt({ attemptId });
@@ -172,6 +178,30 @@ export default function TeacherDashboardPage() {
       );
     } finally {
       setRestartingAttemptId("");
+    }
+  };
+
+  const suspendAttempt = async (attemptId: string) => {
+    if (!window.confirm("Suspend this student's active test? They will be able to restart it from the beginning.")) {
+      return;
+    }
+    setSuspendingAttemptId(attemptId);
+    try {
+      const result = await suspendTeacherAssessmentAttempt({ attemptId });
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      setError("");
+      await refreshLiveAttempts(activeAssessments);
+    } catch (suspendError) {
+      setError(
+        suspendError instanceof Error
+          ? `Could not suspend the assessment: ${suspendError.message}`
+          : "Could not suspend the assessment.",
+      );
+    } finally {
+      setSuspendingAttemptId("");
     }
   };
 
@@ -389,7 +419,7 @@ export default function TeacherDashboardPage() {
                                     </p>
                                   ) : (
                                     <p className="mt-1 text-amber-200">
-                                      Location name not yet saved in MongoDB
+                                      Place name unavailable
                                     </p>
                                   )}
                                   <p className="mt-1 text-slate-500">
@@ -416,16 +446,28 @@ export default function TeacherDashboardPage() {
                               </p>
                             )}
                           </div>
-                          {attempt.status === "interrupted" && (attempt.remainingSeconds ?? 0) > 0 ? (
-                            <button
-                              className="shrink-0 rounded-lg bg-cyan-300 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:cursor-wait disabled:opacity-60"
-                              disabled={restartingAttemptId === attempt.id}
-                              onClick={() => void restartAttempt(attempt.id)}
-                              type="button"
-                            >
-                              {restartingAttemptId === attempt.id ? "Restarting..." : "Restart with time left"}
-                            </button>
-                          ) : null}
+                          <div className="flex shrink-0 flex-wrap gap-2">
+                            {attempt.status === "in_progress" ? (
+                              <button
+                                className="rounded-lg border border-amber-300/30 px-4 py-2 text-sm font-semibold text-amber-100 transition hover:bg-amber-300/10 disabled:cursor-wait disabled:opacity-60"
+                                disabled={suspendingAttemptId === attempt.id}
+                                onClick={() => void suspendAttempt(attempt.id)}
+                                type="button"
+                              >
+                                {suspendingAttemptId === attempt.id ? "Suspending..." : "Suspend test"}
+                              </button>
+                            ) : null}
+                            {attempt.canRestart ? (
+                              <button
+                                className="rounded-lg bg-cyan-300 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:cursor-wait disabled:opacity-60"
+                                disabled={restartingAttemptId === attempt.id}
+                                onClick={() => void restartAttempt(attempt.id)}
+                                type="button"
+                              >
+                                {restartingAttemptId === attempt.id ? "Restarting..." : "Restart from beginning"}
+                              </button>
+                            ) : null}
+                          </div>
                         </li>
                       ))}
                     </ul>

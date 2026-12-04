@@ -1,6 +1,7 @@
 "use server";
 
 import { hash } from "bcryptjs";
+import { randomBytes } from "node:crypto";
 import { v2 as cloudinary } from "cloudinary";
 import { z } from "zod";
 
@@ -16,7 +17,6 @@ const studentSchema = z.object({
   accountId: z.string().trim().optional(),
   name: z.string().trim().min(2).max(120),
   email: z.string().trim().email(),
-  rollNumber: z.string().trim().min(1).max(30),
   classId: z.string().trim().min(1).max(80),
   subjects: z.array(z.string().trim().min(1).max(60)).min(1).max(40)
     .refine((subjects) => new Set(subjects).size === subjects.length, {
@@ -26,22 +26,34 @@ const studentSchema = z.object({
   profileImageUrl: z.string().url().optional(),
 });
 
-export async function saveStudentAccount(input: unknown) {
+type SaveStudentAccountResult = {
+  error: string | null;
+  id: string | null;
+  rollNumber: string | null;
+};
+
+export async function saveStudentAccount(
+  input: unknown,
+): Promise<SaveStudentAccountResult> {
   const session = await auth();
   if (session?.user.role !== "school_admin" || !session.user.schoolId) {
-    return { error: "Unauthorized." };
+    return { error: "Unauthorized.", id: null, rollNumber: null };
   }
 
   const parsed = studentSchema.safeParse(input);
   if (!parsed.success) {
-    return { error: parsed.error.issues[0]?.message ?? "Invalid student details." };
+    return {
+      error: parsed.error.issues[0]?.message ?? "Invalid student details.",
+      id: null,
+      rollNumber: null,
+    };
   }
 
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
-    return { error: "Student accounts cannot be saved without a database.", id: null };
+    return { error: "Student accounts cannot be saved without a database.", id: null, rollNumber: null };
   }
   if (!parsed.data.accountId && !parsed.data.password) {
-    return { error: "A password is required for a new student.", id: null };
+    return { error: "A password is required for a new student.", id: null, rollNumber: null };
   }
 
   const database = await getDatabase();
@@ -52,33 +64,59 @@ export async function saveStudentAccount(input: unknown) {
   );
   const studentClass = classes.find((classGroup) => classGroup.id === parsed.data.classId);
   if (!studentClass) {
-    return { error: "Choose a class belonging to your school.", id: null };
+    return { error: "Choose a class belonging to your school.", id: null, rollNumber: null };
   }
   if (
     !Array.isArray(studentClass.subjects) ||
     parsed.data.subjects.some((subject) => !studentClass.subjects.includes(subject))
   ) {
-    return { error: "Choose subjects assigned to this student's class.", id: null };
+    return { error: "Choose subjects assigned to this student's class.", id: null, rollNumber: null };
   }
 
   const existingRoll = await accounts.findByEmail(parsed.data.email);
   if (existingRoll && existingRoll._id.toString() !== parsed.data.accountId) {
-    return { error: "That email is already in use.", id: null };
+    return { error: "That email is already in use.", id: null, rollNumber: null };
   }
-  const duplicateRollNumber = await accounts.findStudentBySchoolRollNumber(
-    session.user.schoolId,
-    parsed.data.rollNumber,
-    parsed.data.accountId,
-  );
-  if (duplicateRollNumber) {
-    return { error: "That roll number is already assigned in this school.", id: null };
+  let existingStudent: Awaited<ReturnType<AccountModel["findById"]>> = null;
+  if (parsed.data.accountId) {
+    existingStudent = await accounts.findById(parsed.data.accountId);
+    if (
+      !existingStudent ||
+      existingStudent.role !== "student" ||
+      existingStudent.schoolId !== session.user.schoolId ||
+      !existingStudent.isActive
+    ) {
+      return { error: "Student not found in your school.", id: null, rollNumber: null };
+    }
+  }
+
+  let rollNumber = existingStudent && existingStudent.classId === studentClass.id
+    ? existingStudent.rollNumber
+    : undefined;
+  if (!rollNumber) {
+    try {
+      rollNumber = await accounts.allocateStudentRollNumber(
+        session.user.schoolId,
+        studentClass.name,
+        studentClass.section,
+      );
+    } catch (error) {
+      if (error instanceof Error && error.message === "This class has reached its roll number limit.") {
+        return { error: error.message, id: null, rollNumber: null };
+      }
+      throw error;
+    }
   }
 
   if (
     parsed.data.profileImageUrl &&
     !isUploadedStudentPhoto(parsed.data.profileImageUrl, session.user.schoolId)
   ) {
-    return { error: "Choose a photo uploaded to this school's Cloudinary folder.", id: null };
+    return {
+      error: "Choose a photo uploaded to this school's Cloudinary folder.",
+      id: null,
+      rollNumber: null,
+    };
   }
   const passwordHash = parsed.data.password
     ? await hash(parsed.data.password, 12)
@@ -91,7 +129,7 @@ export async function saveStudentAccount(input: unknown) {
       {
         name: parsed.data.name,
         email: parsed.data.email,
-        rollNumber: parsed.data.rollNumber,
+        rollNumber,
         classId: parsed.data.classId,
         subjects: parsed.data.subjects,
         ...(passwordHash ? { passwordHash } : {}),
@@ -101,13 +139,13 @@ export async function saveStudentAccount(input: unknown) {
       },
     );
     if (!updated) {
-      return { error: "Student not found in your school.", id: null };
+      return { error: "Student not found in your school.", id: null, rollNumber: null };
     }
     await writeActivity(session.user, {
       action: "student_updated",
       description: `Updated student ${parsed.data.name}`,
     });
-    return { error: null, id: parsed.data.accountId };
+    return { error: null, id: parsed.data.accountId, rollNumber };
   }
 
   const result = await accounts.create({
@@ -116,7 +154,7 @@ export async function saveStudentAccount(input: unknown) {
     passwordHash: passwordHash!,
     role: "student",
     schoolId: session.user.schoolId,
-    rollNumber: parsed.data.rollNumber.toUpperCase(),
+    rollNumber,
     classId: parsed.data.classId,
     subjects: parsed.data.subjects,
     isActive: true,
@@ -130,7 +168,69 @@ export async function saveStudentAccount(input: unknown) {
     action: "student_created",
     description: `Added student ${parsed.data.name}`,
   });
-  return { error: null, id: result._id.toString() };
+  return { error: null, id: result._id.toString(), rollNumber };
+}
+
+export async function resetAllSchoolStudentPasswords() {
+  const session = await auth();
+  if (session?.user.role !== "school_admin" || !session.user.schoolId) {
+    return { error: "Unauthorized.", credentials: [], failedCount: 0 };
+  }
+  if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
+    return {
+      error: "Student passwords cannot be reset without a database.",
+      credentials: [],
+      failedCount: 0,
+    };
+  }
+
+  const database = await getDatabase();
+  const accounts = new AccountModel(database);
+  const students = await accounts.listBySchoolId(session.user.schoolId, "student");
+  const activeStudents = students.filter((student) => student.isActive);
+  const credentials: Array<{ name: string; email: string; rollNumber: string; password: string }> = [];
+  let failedCount = 0;
+
+  for (const student of activeStudents) {
+    const password = randomBytes(18).toString("base64url");
+    const passwordHash = await hash(password, 12);
+    try {
+      const updated = await accounts.updateStudentPasswordForSchool(
+        student._id.toString(),
+        session.user.schoolId,
+        passwordHash,
+      );
+      if (!updated) {
+        failedCount += 1;
+        continue;
+      }
+      credentials.push({
+        name: student.name,
+        email: student.email,
+        rollNumber: student.rollNumber ?? "",
+        password,
+      });
+    } catch (error) {
+      console.error(`Password reset failed for student ${student._id.toString()}:`, error);
+      failedCount += 1;
+    }
+  }
+
+  if (credentials.length) {
+    await writeActivity(session.user, {
+      action: "student_passwords_reset",
+      description: `Reset passwords for ${credentials.length} student${credentials.length === 1 ? "" : "s"}`,
+    });
+  }
+  return {
+    error: failedCount
+      ? `Passwords were reset for ${credentials.length} students; ${failedCount} could not be updated.`
+      : credentials.length
+        ? null
+        : "There are no active student accounts to reset.",
+    credentials,
+    failedCount,
+  };
 }
 
 export async function loadSchoolAdminStudents() {

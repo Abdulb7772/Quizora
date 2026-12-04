@@ -39,6 +39,7 @@ export async function resolveLocationLabel(
         Accept: "application/json",
         "User-Agent": "Quizora/1.0 (location display)",
       },
+      signal: AbortSignal.timeout(5000),
     });
 
     if (!response.ok) {
@@ -85,7 +86,9 @@ export async function resolveLocationLabel(
     fallbackUrl.searchParams.set("latitude", latitude.toString());
     fallbackUrl.searchParams.set("longitude", longitude.toString());
     fallbackUrl.searchParams.set("localityLanguage", "en");
-    const fallbackResponse = await fetch(fallbackUrl);
+    const fallbackResponse = await fetch(fallbackUrl, {
+      signal: AbortSignal.timeout(5000),
+    });
 
     if (!fallbackResponse.ok) {
       return undefined;
@@ -106,6 +109,26 @@ export async function resolveLocationLabel(
 export class AuthService {
   constructor(private readonly users: UserModel) {}
 
+  private async saveLoginLocation(
+    user: Awaited<ReturnType<UserModel["findActiveByEmail"]>>,
+    loginLocation: UserRecord["latestLoginLocation"],
+  ) {
+    if (!user || !loginLocation) return;
+    await this.users.updateLatestLoginLocation(user._id, loginLocation);
+    if (loginLocation.label) return;
+
+    const label = await resolveLocationLabel(
+      loginLocation.latitude,
+      loginLocation.longitude,
+    );
+    if (label) {
+      await this.users.updateLatestLoginLocation(user._id, {
+        ...loginLocation,
+        label,
+      });
+    }
+  }
+
   async authenticate(
     email: string,
     password: string,
@@ -117,9 +140,7 @@ export class AuthService {
       return null;
     }
 
-    if (loginLocation) {
-      await this.users.updateLatestLoginLocation(user._id, loginLocation);
-    }
+    await this.saveLoginLocation(user, loginLocation);
 
     return {
       id: user._id.toString(),
@@ -141,9 +162,7 @@ export class AuthService {
       return null;
     }
 
-    if (loginLocation) {
-      await this.users.updateLatestLoginLocation(user._id, loginLocation);
-    }
+    await this.saveLoginLocation(user, loginLocation);
 
     return {
       id: user._id.toString(),

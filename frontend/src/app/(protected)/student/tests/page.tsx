@@ -21,7 +21,6 @@ import {
   finishStudentAssessment,
   loadStudentAttemptStatus,
   loadStudentAssessmentData,
-  loadStudentRestartRequest,
   saveStudentAssessmentProgress,
   startStudentAssessment,
 } from "../actions";
@@ -61,6 +60,7 @@ export default function StudentTestsPage() {
   const modeParam = searchParams.get("mode");
   const mode: Mode = modeParam === "exam" || modeParam === "taken" ? modeParam : "practice";
   const requestedAssessmentId = searchParams.get("assessmentId");
+  const autoStartRequested = searchParams.get("autoStart") === "1";
   const { data: session } = useSession();
   const [student, setStudent] = useState<Pick<SchoolStudent, "name" | "rollNumber" | "classId"> | null>(null);
   const [dataLoaded, setDataLoaded] = useState(false);
@@ -71,23 +71,28 @@ export default function StudentTestsPage() {
   const [attempts, setAttempts] = useState<StudentAttempt[]>([]);
   const [activeAssessment, setActiveAssessment] = useState<TeacherAssessment | null>(null);
   const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [questionOrder, setQuestionOrder] = useState<string[]>([]);
+  const [optionOrders, setOptionOrders] = useState<Record<string, number[]>>({});
   const [questionIndex, setQuestionIndex] = useState(0);
   const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const [attemptId, setAttemptId] = useState<string | null>(null);
   const [mouseWarningSeconds, setMouseWarningSeconds] = useState<number | null>(null);
   const [started, setStarted] = useState(false);
   const [starting, setStarting] = useState(false);
   const mouseWarningRef = useRef(false);
   const attemptEndingRef = useRef(false);
-  const restartHandledRef = useRef(false);
+  const autoStartHandledRef = useRef(false);
   const answersRef = useRef(answers);
   const questionIndexRef = useRef(questionIndex);
   const remainingSecondsRef = useRef(remainingSeconds);
+  const attemptIdRef = useRef(attemptId);
 
   useEffect(() => {
     answersRef.current = answers;
     questionIndexRef.current = questionIndex;
     remainingSecondsRef.current = remainingSeconds;
-  }, [answers, questionIndex, remainingSeconds]);
+    attemptIdRef.current = attemptId;
+  }, [answers, attemptId, questionIndex, remainingSeconds]);
 
   useEffect(() => {
     let cancelled = false;
@@ -154,6 +159,7 @@ export default function StudentTestsPage() {
     try {
       const finishResult = await finishStudentAssessment({
         assessmentId: assessment.id,
+        attemptId: attemptIdRef.current,
         reason,
         remainingSeconds: timeLeft,
         answers: finalAnswers,
@@ -231,9 +237,12 @@ export default function StudentTestsPage() {
     setActiveAssessment(null);
     setStarted(false);
     remainingSecondsRef.current = 0;
+    attemptIdRef.current = null;
+    setAttemptId(null);
     setAnswers({});
     setQuestionIndex(0);
-    restartHandledRef.current = false;
+    setQuestionOrder([]);
+    setOptionOrders({});
     router.replace("/student/tests?mode=taken");
   }, [mcqs, router, student]);
 
@@ -261,6 +270,7 @@ export default function StudentTestsPage() {
     const timeout = window.setTimeout(() => {
       void saveStudentAssessmentProgress({
         assessmentId: activeAssessment.id,
+        attemptId: attemptIdRef.current,
         answers,
         questionIndex,
       }).then((result) => {
@@ -287,7 +297,21 @@ export default function StudentTestsPage() {
         const status = await loadStudentAttemptStatus({
           assessmentId: activeAssessment.id,
         });
-        if (cancelled || status.error || status.status !== "closed") return;
+        if (cancelled || status.error || !status.status) return;
+        if (
+          status.status === "in_progress" &&
+          status.attemptId &&
+          status.attemptId !== attemptIdRef.current
+        ) {
+          attemptEndingRef.current = true;
+          setActiveAssessment(null);
+          setStarted(false);
+          router.replace(
+            `/student/tests?mode=exam&assessmentId=${encodeURIComponent(activeAssessment.id)}&autoStart=1`,
+          );
+          return;
+        }
+        if (status.status === "in_progress") return;
         const history = await loadStudentAssessmentData();
         if (cancelled) return;
         if (history.error) {
@@ -381,54 +405,6 @@ export default function StudentTestsPage() {
     };
   }, [started, mode, activeAssessment, submitAttempt]);
 
-  useEffect(() => {
-    if (mode !== "taken" || !dataLoaded) return;
-    let cancelled = false;
-    const checkForRestart = async () => {
-      if (restartHandledRef.current) return;
-      try {
-        const result = await loadStudentRestartRequest();
-        if (cancelled) return;
-        if (result.error) {
-          setLoadError(result.error);
-          return;
-        }
-        if (!result.attempt) return;
-        const assessment = assessments.find((item) => item.id === result.attempt?.assessmentId);
-        if (!assessment) {
-          setLoadError("A restarted assessment is no longer available for your class.");
-          return;
-        }
-        const questionCount = mcqs.filter((item) => item.assessmentId === assessment.id).length;
-
-        restartHandledRef.current = true;
-        attemptEndingRef.current = false;
-        mouseWarningRef.current = false;
-        answersRef.current = result.attempt.answers;
-        questionIndexRef.current = Math.min(result.attempt.questionIndex, Math.max(questionCount - 1, 0));
-        remainingSecondsRef.current = result.attempt.remainingSeconds;
-        setLoadError("");
-        setActiveAssessment(assessment);
-        setAnswers(result.attempt.answers);
-        setQuestionIndex(Math.min(result.attempt.questionIndex, Math.max(questionCount - 1, 0)));
-        setRemainingSeconds(result.attempt.remainingSeconds);
-        setStarted(true);
-        router.replace(`/student/tests?mode=exam&assessmentId=${encodeURIComponent(assessment.id)}`);
-      } catch (error) {
-        if (!cancelled) {
-          setLoadError(error instanceof Error ? error.message : "Could not check for a test restart.");
-        }
-      }
-    };
-
-    void checkForRestart();
-    const interval = window.setInterval(() => void checkForRestart(), 3000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-    };
-  }, [assessments, dataLoaded, mcqs, mode, router]);
-
   const visibleAssessments = assessments.filter(
     (assessment) =>
       assessment.active &&
@@ -444,10 +420,77 @@ export default function StudentTestsPage() {
   const takenAttempts = attempts.filter(
     (attempt) => attempt.studentRollNumber === (student?.rollNumber ?? ""),
   );
-  const currentMcqs = activeAssessment
+  const assessmentMcqs = activeAssessment
     ? mcqs.filter((mcq) => mcq.assessmentId === activeAssessment.id)
     : [];
+  const currentMcqs = questionOrder.length
+    ? questionOrder.flatMap((id) => {
+        const question = assessmentMcqs.find((item) => item.id === id);
+        return question ? [question] : [];
+      })
+    : assessmentMcqs;
   const currentMcq = currentMcqs[questionIndex];
+
+  const startAssessment = useCallback(async (
+    assessment: TeacherAssessment,
+    captureLocation = true,
+  ) => {
+    setStarting(true);
+    setLoadError("");
+    try {
+      const location = captureLocation ? await requestStudentLocation() : null;
+      const result = await startStudentAssessment({ assessmentId: assessment.id, location });
+      if (result.error) {
+        setLoadError(result.error);
+        return;
+      }
+      attemptEndingRef.current = false;
+      mouseWarningRef.current = false;
+      const nextQuestionOrder = result.questionOrder ?? [];
+      const nextOptionOrders = result.optionOrders ?? {};
+      const questionCount = nextQuestionOrder.length || mcqs.filter(
+        (item) => item.assessmentId === assessment.id,
+      ).length;
+      const nextQuestionIndex = Math.min(
+        result.questionIndex ?? 0,
+        Math.max(questionCount - 1, 0),
+      );
+      answersRef.current = result.answers ?? {};
+      questionIndexRef.current = nextQuestionIndex;
+      remainingSecondsRef.current = result.remainingSeconds ?? (assessment.durationMinutes ?? 45) * 60;
+      attemptIdRef.current = result.attemptId ?? null;
+      setAttemptId(result.attemptId ?? null);
+      setQuestionOrder(nextQuestionOrder);
+      setOptionOrders(nextOptionOrders);
+      setActiveAssessment(assessment);
+      setAnswers(result.answers ?? {});
+      setQuestionIndex(nextQuestionIndex);
+      setRemainingSeconds(result.remainingSeconds ?? (assessment.durationMinutes ?? 45) * 60);
+      setStarted(true);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Could not start the assessment.");
+    } finally {
+      setStarting(false);
+    }
+  }, [mcqs]);
+
+  useEffect(() => {
+    if (!autoStartRequested) {
+      autoStartHandledRef.current = false;
+      return;
+    }
+    if (
+      autoStartHandledRef.current ||
+      mode !== "exam" ||
+      !dataLoaded ||
+      !requestedAssessment ||
+      starting
+    ) {
+      return;
+    }
+    autoStartHandledRef.current = true;
+    void startAssessment(requestedAssessment, false);
+  }, [autoStartRequested, dataLoaded, mode, requestedAssessment, startAssessment, starting]);
 
   if (!dataLoaded) {
     return (
@@ -460,34 +503,6 @@ export default function StudentTestsPage() {
   if (loadError) {
     return <p className="text-sm font-semibold text-red-400" role="alert">{loadError}</p>;
   }
-
-  const startAssessment = async (assessment: TeacherAssessment) => {
-    setStarting(true);
-    setLoadError("");
-    try {
-      const location = await requestStudentLocation();
-      const result = await startStudentAssessment({ assessmentId: assessment.id, location });
-      if (result.error) {
-        setLoadError(result.error);
-        return;
-      }
-      attemptEndingRef.current = false;
-      restartHandledRef.current = false;
-      mouseWarningRef.current = false;
-      answersRef.current = result.answers ?? {};
-      questionIndexRef.current = Math.min(result.questionIndex ?? 0, Math.max(currentMcqs.length - 1, 0));
-      remainingSecondsRef.current = result.remainingSeconds ?? (assessment.durationMinutes ?? 45) * 60;
-      setActiveAssessment(assessment);
-      setAnswers(result.answers ?? {});
-      setQuestionIndex(Math.min(result.questionIndex ?? 0, Math.max(currentMcqs.length - 1, 0)));
-      setRemainingSeconds(result.remainingSeconds ?? (assessment.durationMinutes ?? 45) * 60);
-      setStarted(true);
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : "Could not start the assessment.");
-    } finally {
-      setStarting(false);
-    }
-  };
 
   if (activeAssessment && started) {
     return (
@@ -517,22 +532,57 @@ export default function StudentTestsPage() {
               <p className="text-xs font-semibold uppercase tracking-wider text-cyan-300">{activeAssessment.title}</p>
               <p className="text-sm text-slate-400">{questionIndex + 1} / {currentMcqs.length}</p>
             </div>
+            <nav aria-label="Question status" className="mt-5 flex flex-wrap gap-2">
+              {currentMcqs.map((question, index) => {
+                const isAnswered = Object.prototype.hasOwnProperty.call(answers, question.id);
+                const isSkipped = index < questionIndex && !isAnswered;
+                const isCurrent = index === questionIndex;
+                return (
+                  <button
+                    aria-label={`Question ${index + 1}: ${isAnswered ? "answered" : isSkipped ? "skipped" : isCurrent ? "current" : "not visited"}`}
+                    className={`h-9 min-w-9 rounded-lg border px-2 text-sm font-semibold transition ${
+                      isAnswered
+                        ? "border-emerald-300/50 bg-emerald-300/20 text-emerald-100"
+                        : isSkipped
+                          ? "border-amber-300/50 bg-amber-300/15 text-amber-100"
+                          : isCurrent
+                            ? "border-cyan-200 bg-cyan-300/20 text-white ring-2 ring-cyan-300/25"
+                            : "border-white/10 bg-slate-950/40 text-slate-400 hover:border-white/30"
+                    }`}
+                    key={question.id}
+                    onClick={() => {
+                      questionIndexRef.current = index;
+                      setQuestionIndex(index);
+                    }}
+                    type="button"
+                  >
+                    {index + 1}
+                  </button>
+                );
+              })}
+            </nav>
             <h1 className="mt-5 text-xl font-semibold text-white">{currentMcq.question}</h1>
             <div className="mt-6 space-y-3">
-              {currentMcq.options.map((option, index) => (
+              {(optionOrders[currentMcq.id] ?? currentMcq.options.map((_, index) => index)).map(
+                (optionIndex, displayIndex) => {
+                  const option = currentMcq.options[optionIndex];
+                  if (typeof option !== "string") return null;
+                  return (
                 <button
-                  className={`w-full rounded-xl border px-4 py-3 text-left text-sm transition ${answers[currentMcq.id] === index ? "border-cyan-300 bg-cyan-300/15 text-white" : "border-white/10 bg-slate-950/30 text-slate-300 hover:border-cyan-300/40"}`}
-                  key={`${currentMcq.id}-${index}`}
+                  className={`w-full rounded-xl border px-4 py-3 text-left text-sm transition ${answers[currentMcq.id] === optionIndex ? "border-cyan-300 bg-cyan-300/15 text-white" : "border-white/10 bg-slate-950/30 text-slate-300 hover:border-cyan-300/40"}`}
+                  key={`${currentMcq.id}-${optionIndex}`}
                   onClick={() => {
-                    const nextAnswers = { ...answersRef.current, [currentMcq.id]: index };
+                    const nextAnswers = { ...answersRef.current, [currentMcq.id]: optionIndex };
                     answersRef.current = nextAnswers;
                     setAnswers(nextAnswers);
                   }}
                   type="button"
                 >
-                  <span className="mr-3 font-bold text-cyan-300">{String.fromCharCode(65 + index)}</span>{option}
+                  <span className="mr-3 font-bold text-cyan-300">{String.fromCharCode(65 + displayIndex)}</span>{option}
                 </button>
-              ))}
+                  );
+                },
+              )}
             </div>
             <div className="mt-6 flex justify-between gap-3">
               <button

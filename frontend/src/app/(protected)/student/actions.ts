@@ -1,6 +1,10 @@
 "use server";
 
+import { randomInt } from "node:crypto";
+import { ObjectId } from "mongodb";
+
 import { AccountModel } from "@backend/models/account.model";
+import { resolveLocationLabel } from "@backend/services/auth.service";
 import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db/mongodb";
 import type {
@@ -15,6 +19,64 @@ type StudentProfile = {
   rollNumber: string;
   classId: string;
 };
+
+type AssessmentQuestion = {
+  id: string;
+  options: string[];
+};
+
+function shuffled<T>(items: T[]): T[] {
+  const result = [...items];
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    const swapIndex = randomInt(index + 1);
+    [result[index], result[swapIndex]] = [result[swapIndex], result[index]];
+  }
+  return result;
+}
+
+function createQuestionVariant(questions: AssessmentQuestion[]) {
+  return {
+    questionOrder: shuffled(questions.map((question) => String(question.id))),
+    optionOrders: Object.fromEntries(
+      questions.map((question) => [
+        String(question.id),
+        shuffled(question.options.map((_, index) => index)),
+      ]),
+    ) as Record<string, number[]>,
+  };
+}
+
+function readQuestionVariant(
+  attempt: Record<string, unknown>,
+  questions: AssessmentQuestion[],
+) {
+  const questionIds = questions.map((question) => String(question.id));
+  const storedQuestionOrder = attempt.questionOrder;
+  const questionOrder =
+    Array.isArray(storedQuestionOrder) &&
+    storedQuestionOrder.length === questionIds.length &&
+    new Set(storedQuestionOrder).size === questionIds.length &&
+    storedQuestionOrder.every((id) => typeof id === "string" && questionIds.includes(id))
+      ? storedQuestionOrder as string[]
+      : questionIds;
+  const storedOptionOrders = attempt.optionOrders;
+  const optionOrders: Record<string, number[]> = {};
+  for (const question of questions) {
+    const id = String(question.id);
+    const storedOrder =
+      storedOptionOrders && typeof storedOptionOrders === "object"
+        ? (storedOptionOrders as Record<string, unknown>)[id]
+        : null;
+    optionOrders[id] =
+      Array.isArray(storedOrder) &&
+      storedOrder.length === question.options.length &&
+      new Set(storedOrder).size === question.options.length &&
+      storedOrder.every((index) => Number.isInteger(index) && index >= 0 && index < question.options.length)
+        ? storedOrder as number[]
+        : question.options.map((_, index) => index);
+  }
+  return { questionOrder, optionOrders };
+}
 
 const locationSchema = z.object({
   latitude: z.number().min(-90).max(90),
@@ -305,6 +367,9 @@ export async function startStudentAssessment(input: unknown) {
       remainingSeconds: null,
       answers: {},
       questionIndex: 0,
+      questionOrder: [],
+      optionOrders: {},
+      attemptId: null,
     };
   }
   if (!/^[a-f\d]{24}$/i.test(session.user.id)) {
@@ -336,6 +401,13 @@ export async function startStudentAssessment(input: unknown) {
     return { error: "This assessment is not active for your class." };
   }
 
+  const questions = await database.collection<AssessmentQuestion>("teacher_mcqs").find(
+    {
+      schoolId: account.schoolId,
+      assessmentId: parsed.data.assessmentId,
+    },
+    { projection: { id: 1, options: 1 } },
+  ).toArray();
   const attempts = database.collection("teacher_assessment_attempts");
   await attempts.createIndex(
     { schoolId: 1, assessmentId: 1, studentId: 1 },
@@ -390,9 +462,15 @@ export async function startStudentAssessment(input: unknown) {
         { $set: { resumeAcknowledgedAt: now } },
       );
     }
+    const questionVariant = readQuestionVariant(existingAttempt, questions);
+    await attempts.updateOne(
+      { _id: existingAttempt._id, studentId: session.user.id },
+      { $set: questionVariant },
+    );
     return {
       error: null,
       startedAt: startedAtDate.toISOString(),
+      attemptId: String(existingAttempt._id),
       remainingSeconds,
       answers: existingAttempt.answers &&
           typeof existingAttempt.answers === "object" &&
@@ -403,13 +481,44 @@ export async function startStudentAssessment(input: unknown) {
         typeof existingAttempt.questionIndex === "number"
           ? existingAttempt.questionIndex
           : 0,
+      ...questionVariant,
     };
   }
 
   const startedAt = new Date();
   const durationMinutes =
     typeof assessment.durationMinutes === "number" ? assessment.durationMinutes : 45;
-  const loginLocation = account.latestLoginLocation;
+  let loginLocation = account.latestLoginLocation;
+  if (loginLocation && !loginLocation.label) {
+    const label = await resolveLocationLabel(
+      loginLocation.latitude,
+      loginLocation.longitude,
+    );
+    if (label) {
+      await new AccountModel(database).updateLoginLocationLabel(
+        account._id.toString(),
+        loginLocation.latitude,
+        loginLocation.longitude,
+        label,
+      );
+      loginLocation = { ...loginLocation, label };
+    }
+  } else if (!loginLocation && parsed.data.location) {
+    const location = parsed.data.location;
+    const label =
+      location.label ??
+      await resolveLocationLabel(location.latitude, location.longitude);
+    loginLocation = {
+      latitude: location.latitude,
+      longitude: location.longitude,
+      capturedAt: new Date(location.capturedAt),
+      ...(label ? { label } : {}),
+    };
+    await database.collection("users").updateOne(
+      { _id: account._id, role: "student", schoolId: account.schoolId },
+      { $set: { latestLoginLocation: loginLocation } },
+    );
+  }
   const attemptLocation = loginLocation
     ? {
         latitude: loginLocation.latitude,
@@ -423,8 +532,10 @@ export async function startStudentAssessment(input: unknown) {
     assessmentId: parsed.data.assessmentId,
     studentId: session.user.id,
   });
+  const questionVariant = createQuestionVariant(questions);
+  let insertedAttemptId: string;
   try {
-    await attempts.insertOne({
+    const insertedAttempt = await attempts.insertOne({
       schoolId: account.schoolId,
       assessmentId: parsed.data.assessmentId,
       assessmentTitle: String(assessment.title),
@@ -437,9 +548,11 @@ export async function startStudentAssessment(input: unknown) {
       remainingSeconds: durationMinutes * 60,
       questionIndex: 0,
       answers: {},
+      ...questionVariant,
       location: attemptLocation,
       createdAt: startedAt,
     });
+    insertedAttemptId = insertedAttempt.insertedId.toString();
   } catch (error) {
     if (
       error &&
@@ -456,9 +569,11 @@ export async function startStudentAssessment(input: unknown) {
   return {
     error: null,
     startedAt: startedAt.toISOString(),
+    attemptId: insertedAttemptId,
     remainingSeconds: durationMinutes * 60,
     answers: {},
     questionIndex: 0,
+    ...questionVariant,
   };
 }
 
@@ -470,6 +585,7 @@ export async function finishStudentAssessment(input: unknown) {
 
   const parsed = z.object({
     assessmentId: z.string().min(1),
+    attemptId: z.string().regex(/^[a-f\d]{24}$/i).nullable().optional(),
     reason: z.enum(["completed", "time-ended", "keyboard", "mouse-left"]),
     remainingSeconds: z.number().int().min(0).max(10800),
     answers: z.record(z.string(), z.number().int().min(0).max(3)),
@@ -483,6 +599,9 @@ export async function finishStudentAssessment(input: unknown) {
       ? { error: null }
       : { error: "Assessment results cannot be saved without a database." };
   }
+  if (!parsed.data.attemptId || !ObjectId.isValid(parsed.data.attemptId)) {
+    return { error: "Your in-progress assessment could not be verified." };
+  }
 
   if (!(await findActiveStudentAccount(session.user.id, session.user.schoolId))) {
     return { error: "Your student account is inactive or could not be found." };
@@ -491,6 +610,7 @@ export async function finishStudentAssessment(input: unknown) {
   const now = new Date();
   const attempts = database.collection("teacher_assessment_attempts");
   const filter = {
+    _id: new ObjectId(parsed.data.attemptId),
     schoolId: session.user.schoolId,
     assessmentId: parsed.data.assessmentId,
     studentId: session.user.id,
@@ -572,6 +692,7 @@ export async function saveStudentAssessmentProgress(input: unknown) {
   }
   const parsed = z.object({
     assessmentId: z.string().min(1),
+    attemptId: z.string().regex(/^[a-f\d]{24}$/i).nullable().optional(),
     answers: z.record(z.string(), z.number().int().min(0).max(3)),
     questionIndex: z.number().int().min(0).max(1000),
   }).safeParse(input);
@@ -583,6 +704,9 @@ export async function saveStudentAssessmentProgress(input: unknown) {
       ? { error: null }
       : { error: "Assessment progress cannot be saved without a database." };
   }
+  if (!parsed.data.attemptId || !ObjectId.isValid(parsed.data.attemptId)) {
+    return { error: "Your in-progress assessment could not be verified." };
+  }
 
   const database = await getDatabase();
   if (!(await findActiveStudentAccount(session.user.id, session.user.schoolId))) {
@@ -592,6 +716,7 @@ export async function saveStudentAssessmentProgress(input: unknown) {
     .collection("teacher_assessment_attempts")
     .updateOne(
       {
+        _id: new ObjectId(parsed.data.attemptId),
         schoolId: session.user.schoolId,
         assessmentId: parsed.data.assessmentId,
         studentId: session.user.id,
@@ -613,21 +738,21 @@ export async function saveStudentAssessmentProgress(input: unknown) {
 export async function loadStudentAttemptStatus(input: unknown) {
   const session = await auth();
   if (session?.user.role !== "student" || !session.user.schoolId) {
-    return { error: "Unauthorized.", status: null };
+    return { error: "Unauthorized.", status: null, attemptId: null };
   }
   const parsed = z.object({ assessmentId: z.string().min(1) }).safeParse(input);
   if (!parsed.success) {
-    return { error: "Invalid assessment.", status: null };
+    return { error: "Invalid assessment.", status: null, attemptId: null };
   }
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
     return isDevelopmentDemoStudent(session.user.id)
-      ? { error: null, status: "in_progress" }
-      : { error: "Assessment status is unavailable without a database.", status: null };
+      ? { error: null, status: "in_progress", attemptId: null }
+      : { error: "Assessment status is unavailable without a database.", status: null, attemptId: null };
   }
 
   const database = await getDatabase();
   if (!(await findActiveStudentAccount(session.user.id, session.user.schoolId))) {
-    return { error: "Your student account is inactive or could not be found.", status: null };
+    return { error: "Your student account is inactive or could not be found.", status: null, attemptId: null };
   }
   const attempt = await database
     .collection("teacher_assessment_attempts")
@@ -642,6 +767,7 @@ export async function loadStudentAttemptStatus(input: unknown) {
   return {
     error: null,
     status: typeof attempt?.status === "string" ? attempt.status : null,
+    attemptId: attempt ? String(attempt._id) : null,
   };
 }
 
@@ -681,33 +807,25 @@ export async function loadStudentRestartRequest() {
     (typeof attempt.remainingSeconds === "number" ? attempt.remainingSeconds : 0) -
       Math.floor((now.getTime() - startedAt.getTime()) / 1000),
   );
-  await attempts.updateOne(
-    { _id: attempt._id, studentId: session.user.id, resumeAcknowledgedAt: { $exists: false } },
-    {
-      $set: remainingSeconds > 0
-        ? { resumeAcknowledgedAt: now }
-        : {
-            resumeAcknowledgedAt: now,
-            status: "expired",
-            endReason: "time-ended",
-            remainingSeconds: 0,
-            endedAt: now,
-            updatedAt: now,
-          },
-    },
-  );
   if (remainingSeconds <= 0) {
+    await attempts.updateOne(
+      { _id: attempt._id, studentId: session.user.id, status: "in_progress" },
+      {
+        $set: {
+          status: "expired",
+          endReason: "time-ended",
+          remainingSeconds: 0,
+          endedAt: now,
+          updatedAt: now,
+        },
+      },
+    );
     return { error: null, attempt: null };
   }
   return {
     error: null,
     attempt: {
       assessmentId: String(attempt.assessmentId),
-      remainingSeconds,
-      answers: attempt.answers && typeof attempt.answers === "object" && !Array.isArray(attempt.answers)
-        ? attempt.answers as Record<string, number>
-        : {},
-      questionIndex: typeof attempt.questionIndex === "number" ? attempt.questionIndex : 0,
     },
   };
 }

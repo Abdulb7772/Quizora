@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { ActivityPageTracker } from "@/components/activity-page-tracker";
 import { AuthSessionProvider } from "@/components/auth/session-provider";
+import { StudentRestartWatcher } from "@/components/student-restart-watcher";
 
 export const instant = false;
 
@@ -20,6 +21,7 @@ export default async function ProtectedLayout({
   return (
     <AuthSessionProvider>
       <ActivityPageTracker />
+      <StudentRestartWatcher />
       {children}
     </AuthSessionProvider>
   );
