@@ -210,6 +210,12 @@ export async function loadStudentAssessmentData() {
       String(assessment.title),
     ]),
   );
+  const historyShowAnswers = new Map(
+    historyAssessments.map((assessment) => [
+      String(assessment.id),
+      assessment.showAnswers === true,
+    ]),
+  );
   const historyMcqs = historyAssessmentIds.length
     ? await database.collection("teacher_mcqs").find({
         schoolId: account.schoolId,
@@ -297,6 +303,12 @@ export async function loadStudentAssessmentData() {
       reason,
       attemptNumber,
       attemptCount: attemptCountsByAssessment.get(assessmentId) ?? 1,
+      showAnswers:
+        status === "completed" &&
+        attempt.questionIndex === questions.length - 1 &&
+        (attempt.showAnswers === true ||
+          (attempt.showAnswers === undefined &&
+            historyShowAnswers.get(assessmentId) === true)),
       status:
         status === "in_progress" ||
         status === "completed" ||
@@ -337,10 +349,125 @@ export async function loadStudentAssessmentData() {
       assessmentId: String(mcq.assessmentId),
       question: String(mcq.question),
       options: Array.isArray(mcq.options) ? mcq.options.map(String) : [],
-      correctOption:
-        typeof mcq.correctOption === "number" ? mcq.correctOption : undefined,
     })),
     attempts: studentAttempts,
+  };
+}
+
+export async function loadStudentAttemptReview(input: unknown) {
+  const session = await auth();
+  if (session?.user.role !== "student" || !session.user.schoolId) {
+    return { error: "Unauthorized.", review: null };
+  }
+  const parsed = z.object({
+    attemptId: z.string().regex(/^[a-f\d]{24}$/i),
+  }).safeParse(input);
+  if (!parsed.success) {
+    return { error: "Invalid assessment attempt.", review: null };
+  }
+  if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
+    return { error: "Answer review is unavailable without a database.", review: null };
+  }
+  const account = await findActiveStudentAccount(session.user.id, session.user.schoolId);
+  if (!account) {
+    return { error: "Your student account is inactive or could not be found.", review: null };
+  }
+
+  const database = await getDatabase();
+  const attempt = await database.collection("teacher_assessment_attempts").findOne({
+    _id: new ObjectId(parsed.data.attemptId),
+    schoolId: session.user.schoolId,
+    studentId: session.user.id,
+    status: "completed",
+  });
+  if (!attempt) {
+    return { error: "Only your completed assessments can be reviewed.", review: null };
+  }
+  const assessment = await database.collection("teacher_assessments").findOne({
+    id: attempt.assessmentId,
+    schoolId: session.user.schoolId,
+  });
+  const canShowAnswers =
+    attempt.showAnswers === true ||
+    (attempt.showAnswers === undefined && assessment?.showAnswers === true);
+  if (!assessment || !canShowAnswers) {
+    return { error: "Answer review is disabled for this assessment.", review: null };
+  }
+
+  const storedQuestions = await database.collection<{
+    id: string;
+    question: string;
+    options: string[];
+    correctOption?: number;
+  }>("teacher_mcqs").find({
+    schoolId: session.user.schoolId,
+    assessmentId: String(attempt.assessmentId),
+  }).sort({ createdAt: 1 }).toArray();
+  if (
+    attempt.endReason !== "completed" ||
+    attempt.questionIndex !== storedQuestions.length - 1
+  ) {
+    return {
+      error: "Answer review is available only after submitting from the final question.",
+      review: null,
+    };
+  }
+  const questionIds = storedQuestions.map((question) => String(question.id));
+  const storedQuestionOrder = attempt.questionOrder;
+  const questionOrder =
+    Array.isArray(storedQuestionOrder) &&
+    storedQuestionOrder.length === questionIds.length &&
+    new Set(storedQuestionOrder).size === questionIds.length &&
+    storedQuestionOrder.every((id) => typeof id === "string" && questionIds.includes(id))
+      ? storedQuestionOrder as string[]
+      : questionIds;
+  const storedOptionOrders =
+    attempt.optionOrders && typeof attempt.optionOrders === "object"
+      ? attempt.optionOrders as Record<string, unknown>
+      : {};
+  const optionOrders: Record<string, number[]> = {};
+  for (const question of storedQuestions) {
+    const id = String(question.id);
+    const storedOrder = storedOptionOrders[id];
+    optionOrders[id] =
+      Array.isArray(storedOrder) &&
+      storedOrder.length === question.options.length &&
+      new Set(storedOrder).size === question.options.length &&
+      storedOrder.every(
+        (index) => Number.isInteger(index) && index >= 0 && index < question.options.length,
+      )
+        ? storedOrder as number[]
+        : question.options.map((_, index) => index);
+  }
+  const answers =
+    attempt.answers &&
+    typeof attempt.answers === "object" &&
+    !Array.isArray(attempt.answers)
+      ? attempt.answers as Record<string, number>
+      : {};
+
+  return {
+    error: null,
+    review: {
+      assessmentTitle: String(assessment.title),
+      answers,
+      questionOrder,
+      optionOrders,
+      questions: storedQuestions.map((question) => ({
+        id: String(question.id),
+        assessmentId: String(attempt.assessmentId),
+        question: String(question.question),
+        options: Array.isArray(question.options) ? question.options.map(String) : [],
+        ...(typeof question.correctOption === "number"
+          ? { correctOption: question.correctOption }
+          : {}),
+      })),
+      score: typeof attempt.score === "number" ? attempt.score : null,
+      totalQuestions:
+        typeof attempt.totalQuestions === "number"
+          ? attempt.totalQuestions
+          : storedQuestions.length,
+    },
   };
 }
 
@@ -548,6 +675,7 @@ export async function startStudentAssessment(input: unknown) {
       remainingSeconds: durationMinutes * 60,
       questionIndex: 0,
       answers: {},
+      showAnswers: assessment.showAnswers === true,
       ...questionVariant,
       location: attemptLocation,
       createdAt: startedAt,
@@ -649,6 +777,12 @@ export async function finishStudentAssessment(input: unknown) {
     },
     { projection: { id: 1, correctOption: 1 } },
   ).toArray();
+  if (
+    parsed.data.reason === "completed" &&
+    (questions.length === 0 || parsed.data.questionIndex !== questions.length - 1)
+  ) {
+    return { error: "Submit the assessment from the final question." };
+  }
   const score = questions.reduce(
     (total, question) =>
       total +
@@ -682,7 +816,15 @@ export async function finishStudentAssessment(input: unknown) {
   if (!result.matchedCount) {
     return { error: "Your in-progress assessment could not be found." };
   }
-  return { error: null };
+  return {
+    error: null,
+    score,
+    totalQuestions: questions.length,
+    percentage,
+    showAnswers:
+      attempt.showAnswers === true ||
+      (attempt.showAnswers === undefined && assessment?.showAnswers === true),
+  };
 }
 
 export async function saveStudentAssessmentProgress(input: unknown) {

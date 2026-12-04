@@ -33,6 +33,7 @@ export type StudentAttempt = {
   status?: "in_progress" | "completed" | "interrupted" | "expired" | "closed";
   totalQuestions?: number;
   assessmentTitle?: string;
+  showAnswers?: boolean;
 };
 
 export const teacherAssessmentsStorageKey = "quizora-teacher-assessments";

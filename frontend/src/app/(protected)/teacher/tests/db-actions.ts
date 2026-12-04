@@ -874,6 +874,7 @@ export async function restartTeacherAssessmentAttempt(input: unknown) {
       remainingSeconds: durationMinutes * 60,
       questionIndex: 0,
       answers: {},
+      showAnswers: assessment.showAnswers === true,
       questionOrder,
       optionOrders,
       location: attempt.location ?? null,

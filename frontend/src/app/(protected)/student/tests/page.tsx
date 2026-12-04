@@ -21,11 +21,21 @@ import {
   finishStudentAssessment,
   loadStudentAttemptStatus,
   loadStudentAssessmentData,
+  loadStudentAttemptReview,
   saveStudentAssessmentProgress,
   startStudentAssessment,
 } from "../actions";
 
-type Mode = "practice" | "exam" | "taken";
+type Mode = "practice" | "exam" | "taken" | "review";
+type StudentAttemptReview = {
+  assessmentTitle: string;
+  answers: Record<string, number>;
+  questionOrder: string[];
+  optionOrders: Record<string, number[]>;
+  questions: TeacherMcq[];
+  score: number | null;
+  totalQuestions: number;
+};
 type StudentLocation = {
   latitude: number;
   longitude: number;
@@ -58,8 +68,12 @@ export default function StudentTestsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const modeParam = searchParams.get("mode");
-  const mode: Mode = modeParam === "exam" || modeParam === "taken" ? modeParam : "practice";
+  const mode: Mode =
+    modeParam === "exam" || modeParam === "taken" || modeParam === "review"
+      ? modeParam
+      : "practice";
   const requestedAssessmentId = searchParams.get("assessmentId");
+  const requestedAttemptId = searchParams.get("attemptId");
   const autoStartRequested = searchParams.get("autoStart") === "1";
   const { data: session } = useSession();
   const [student, setStudent] = useState<Pick<SchoolStudent, "name" | "rollNumber" | "classId"> | null>(null);
@@ -69,6 +83,9 @@ export default function StudentTestsPage() {
   const [assessments, setAssessments] = useState<TeacherAssessment[]>([]);
   const [mcqs, setMcqs] = useState<TeacherMcq[]>([]);
   const [attempts, setAttempts] = useState<StudentAttempt[]>([]);
+  const [attemptReview, setAttemptReview] = useState<StudentAttemptReview | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState("");
   const [activeAssessment, setActiveAssessment] = useState<TeacherAssessment | null>(null);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [questionOrder, setQuestionOrder] = useState<string[]>([]);
@@ -148,6 +165,71 @@ export default function StudentTestsPage() {
     };
   }, [session?.user.rollNumber, session?.user.email, session?.user.name]);
 
+  useEffect(() => {
+    if (mode !== "review" || !requestedAttemptId || !dataLoaded) return;
+    let cancelled = false;
+
+    const loadReview = async () => {
+      setAttemptReview(null);
+      setReviewError("");
+      setReviewLoading(true);
+      try {
+        if (requestedAttemptId.startsWith("attempt-")) {
+          const localAttempt = attempts.find((attempt) => attempt.id === requestedAttemptId);
+          const assessment = localAttempt
+            ? assessments.find((item) => item.id === localAttempt.assessmentId)
+            : null;
+          if (
+            !localAttempt ||
+            localAttempt.status !== "completed" ||
+            !(localAttempt.showAnswers || assessment?.showAnswers)
+          ) {
+            setReviewError("Answer review is available only for completed tests with answers enabled.");
+            return;
+          }
+          const questions = mcqs.filter(
+            (question) => question.assessmentId === localAttempt.assessmentId,
+          );
+          setAttemptReview({
+            assessmentTitle: assessment?.title ?? localAttempt.assessmentTitle ?? "Test review",
+            answers: localAttempt.answers,
+            questionOrder: questions.map((question) => question.id),
+            optionOrders: {},
+            questions,
+            score: localAttempt.score,
+            totalQuestions: localAttempt.totalQuestions ?? questions.length,
+          });
+          return;
+        }
+
+        const result = await loadStudentAttemptReview({
+          attemptId: requestedAttemptId,
+        });
+        if (cancelled) return;
+        if (result.error || !result.review) {
+          setReviewError(result.error ?? "Could not load this answer review.");
+          return;
+        }
+        setAttemptReview(result.review);
+      } catch (error) {
+        if (!cancelled) {
+          setReviewError(
+            error instanceof Error
+              ? `Could not load this answer review: ${error.message}`
+              : "Could not load this answer review.",
+          );
+        }
+      } finally {
+        if (!cancelled) setReviewLoading(false);
+      }
+    };
+
+    void loadReview();
+    return () => {
+      cancelled = true;
+    };
+  }, [assessments, attempts, dataLoaded, mcqs, mode, requestedAttemptId]);
+
   const submitAttempt = useCallback(async (
     assessment: TeacherAssessment,
     finalAnswers: Record<string, number>,
@@ -156,8 +238,9 @@ export default function StudentTestsPage() {
   ) => {
     if (attemptEndingRef.current) return;
     attemptEndingRef.current = true;
+    let finishResult: Awaited<ReturnType<typeof finishStudentAssessment>>;
     try {
-      const finishResult = await finishStudentAssessment({
+      finishResult = await finishStudentAssessment({
         assessmentId: assessment.id,
         attemptId: attemptIdRef.current,
         reason,
@@ -177,13 +260,30 @@ export default function StudentTestsPage() {
     }
 
     const assessmentMcqs = mcqs.filter((mcq) => mcq.assessmentId === assessment.id);
-    const correct = assessmentMcqs.reduce(
+    const correct =
+      "score" in finishResult && typeof finishResult.score === "number"
+        ? finishResult.score
+        : assessmentMcqs.reduce(
       (total, mcq) => total + (finalAnswers[mcq.id] === mcq.correctOption ? 1 : 0),
       0,
     );
-    const percentage = assessmentMcqs.length
-      ? Math.round((correct / assessmentMcqs.length) * 100)
-      : 0;
+    const totalQuestions =
+      "totalQuestions" in finishResult && typeof finishResult.totalQuestions === "number"
+        ? finishResult.totalQuestions
+        : assessmentMcqs.length;
+    const percentage =
+      "percentage" in finishResult && typeof finishResult.percentage === "number"
+        ? finishResult.percentage
+        : totalQuestions
+          ? Math.round((correct / totalQuestions) * 100)
+          : 0;
+    const showAnswersEnabled =
+      "showAnswers" in finishResult &&
+      typeof finishResult.showAnswers === "boolean"
+        ? finishResult.showAnswers
+        : assessment.showAnswers;
+    const answersEnabled = reason === "completed" && showAnswersEnabled;
+    const reviewAttemptId = attemptIdRef.current;
     const attempt: StudentAttempt = {
       id: `attempt-${crypto.randomUUID()}`,
       assessmentId: assessment.id,
@@ -211,8 +311,9 @@ export default function StudentTestsPage() {
           : timeLeft > 0
             ? "interrupted"
             : "expired",
-      totalQuestions: assessmentMcqs.length,
+      totalQuestions,
       assessmentTitle: assessment.title,
+      showAnswers: answersEnabled,
     };
     const nextAttempts = [
       ...readStoredData<StudentAttempt[]>(studentAttemptsStorageKey, []),
@@ -243,7 +344,11 @@ export default function StudentTestsPage() {
     setQuestionIndex(0);
     setQuestionOrder([]);
     setOptionOrders({});
-    router.replace("/student/tests?mode=taken");
+    router.replace(
+      answersEnabled
+        ? `/student/tests?mode=review&attemptId=${encodeURIComponent(reviewAttemptId ?? attempt.id)}`
+        : "/student/tests?mode=taken",
+    );
   }, [mcqs, router, student]);
 
   useEffect(() => {
@@ -430,6 +535,12 @@ export default function StudentTestsPage() {
       })
     : assessmentMcqs;
   const currentMcq = currentMcqs[questionIndex];
+  const reviewQuestions = attemptReview
+    ? attemptReview.questionOrder.flatMap((id) => {
+        const question = attemptReview.questions.find((item) => item.id === id);
+        return question ? [question] : [];
+      })
+    : [];
 
   const startAssessment = useCallback(async (
     assessment: TeacherAssessment,
@@ -643,11 +754,112 @@ export default function StudentTestsPage() {
                   {attempt.score} / {attempt.totalQuestions ?? "—"} correct ·{" "}
                   {attempt.submittedAt ? new Date(attempt.submittedAt).toLocaleString() : "Date unavailable"}
                 </p>
+                {attempt.status === "completed" && attempt.showAnswers ? (
+                  <button
+                    className="mt-4 rounded-lg border border-cyan-300/30 bg-cyan-300/10 px-4 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/20"
+                    onClick={() =>
+                      router.push(
+                        `/student/tests?mode=review&attemptId=${encodeURIComponent(attempt.id)}`,
+                      )
+                    }
+                    type="button"
+                  >
+                    Review answers
+                  </button>
+                ) : null}
               </article>
             );
           })}
           {!takenAttempts.length ? <div className="rounded-2xl border border-dashed border-white/15 p-12 text-center md:col-span-2"><p className="font-semibold text-white">No taken tests</p><p className="mt-2 text-sm text-slate-400">Submitted attempts will appear here.</p></div> : null}
         </div>
+      </div>
+    );
+  }
+
+  if (mode === "review") {
+    return (
+      <div className="mx-auto max-w-3xl space-y-5">
+        <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+          <div>
+            <p className="text-sm font-semibold uppercase tracking-wider text-emerald-300">Answer review</p>
+            <h1 className="mt-2 text-2xl font-semibold text-white">
+              {attemptReview?.assessmentTitle ?? "Test review"}
+            </h1>
+            {attemptReview ? (
+              <p className="mt-2 text-sm text-slate-400">
+                Score: {attemptReview.score ?? "—"} / {attemptReview.totalQuestions}
+              </p>
+            ) : null}
+          </div>
+          <button
+            className="rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-200 transition hover:border-white/25 hover:bg-white/5"
+            onClick={() => router.replace("/student/tests?mode=taken")}
+            type="button"
+          >
+            Back to results
+          </button>
+        </header>
+        {reviewLoading ? (
+          <p className="rounded-xl border border-white/10 bg-white/[0.05] p-5 text-sm text-slate-400">
+            Loading answer review...
+          </p>
+        ) : reviewError ? (
+          <p className="rounded-xl border border-rose-300/20 bg-rose-300/10 p-5 text-sm text-rose-100" role="alert">
+            {reviewError}
+          </p>
+        ) : (
+          reviewQuestions.map((question, questionIndex) => (
+            <article
+              className="rounded-2xl border border-white/10 bg-white/[0.05] p-6 shadow-xl"
+              key={question.id}
+            >
+              <div className="flex items-center justify-between gap-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
+                  Question {questionIndex + 1}
+                </p>
+                {attemptReview?.answers[question.id] === question.correctOption &&
+                typeof question.correctOption === "number" ? (
+                  <span className="text-xs font-semibold text-emerald-200">Correct</span>
+                ) : null}
+              </div>
+              <h2 className="mt-4 text-lg font-semibold text-white">{question.question}</h2>
+              <div className="mt-5 space-y-3">
+                {(attemptReview?.optionOrders[question.id] ??
+                  question.options.map((_, index) => index)
+                ).map((optionIndex, displayIndex) => {
+                  const option = question.options[optionIndex];
+                  if (typeof option !== "string") return null;
+                  const isCorrect = question.correctOption === optionIndex;
+                  const isSelected = attemptReview?.answers[question.id] === optionIndex;
+                  return (
+                    <div
+                      className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+                        isCorrect
+                          ? "border-emerald-300/40 bg-emerald-300/10 text-emerald-50"
+                          : isSelected
+                            ? "border-rose-300/40 bg-rose-300/10 text-rose-50"
+                            : "border-white/10 bg-slate-950/30 text-slate-300"
+                      }`}
+                      key={`${question.id}-${optionIndex}`}
+                    >
+                      <span>
+                        <span className="mr-3 font-bold">{String.fromCharCode(65 + displayIndex)}</span>
+                        {option}
+                      </span>
+                      <span className="shrink-0 text-xs font-semibold">
+                        {isCorrect ? "Correct answer" : ""}
+                        {isSelected ? `${isCorrect ? " · " : ""}Your answer` : ""}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              {typeof question.correctOption !== "number" ? (
+                <p className="mt-3 text-xs text-amber-200">The correct answer has not been set for this question.</p>
+              ) : null}
+            </article>
+          ))
+        )}
       </div>
     );
   }
