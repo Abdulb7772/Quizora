@@ -532,35 +532,6 @@ export default function StudentTestsPage() {
               <p className="text-xs font-semibold uppercase tracking-wider text-cyan-300">{activeAssessment.title}</p>
               <p className="text-sm text-slate-400">{questionIndex + 1} / {currentMcqs.length}</p>
             </div>
-            <nav aria-label="Question status" className="mt-5 flex flex-wrap gap-2">
-              {currentMcqs.map((question, index) => {
-                const isAnswered = Object.prototype.hasOwnProperty.call(answers, question.id);
-                const isSkipped = index < questionIndex && !isAnswered;
-                const isCurrent = index === questionIndex;
-                return (
-                  <button
-                    aria-label={`Question ${index + 1}: ${isAnswered ? "answered" : isSkipped ? "skipped" : isCurrent ? "current" : "not visited"}`}
-                    className={`h-9 min-w-9 rounded-lg border px-2 text-sm font-semibold transition ${
-                      isAnswered
-                        ? "border-emerald-300/50 bg-emerald-300/20 text-emerald-100"
-                        : isSkipped
-                          ? "border-amber-300/50 bg-amber-300/15 text-amber-100"
-                          : isCurrent
-                            ? "border-cyan-200 bg-cyan-300/20 text-white ring-2 ring-cyan-300/25"
-                            : "border-white/10 bg-slate-950/40 text-slate-400 hover:border-white/30"
-                    }`}
-                    key={question.id}
-                    onClick={() => {
-                      questionIndexRef.current = index;
-                      setQuestionIndex(index);
-                    }}
-                    type="button"
-                  >
-                    {index + 1}
-                  </button>
-                );
-              })}
-            </nav>
             <h1 className="mt-5 text-xl font-semibold text-white">{currentMcq.question}</h1>
             <div className="mt-6 space-y-3">
               {(optionOrders[currentMcq.id] ?? currentMcq.options.map((_, index) => index)).map(
@@ -613,6 +584,35 @@ export default function StudentTestsPage() {
                 <button className="rounded-xl bg-emerald-300 px-4 py-3 text-sm font-semibold text-slate-950" onClick={() => submitAttempt(activeAssessment, answers, "completed")} type="button">Submit test</button>
               )}
             </div>
+            <nav aria-label="Question status" className="mt-6 flex flex-wrap gap-2">
+              {currentMcqs.map((question, index) => {
+                const isAnswered = Object.prototype.hasOwnProperty.call(answers, question.id);
+                const isSkipped = index < questionIndex && !isAnswered;
+                const isCurrent = index === questionIndex;
+                return (
+                  <button
+                    aria-label={`Question ${index + 1}: ${isAnswered ? "answered" : isSkipped ? "skipped" : isCurrent ? "current" : "not visited"}`}
+                    className={`h-9 min-w-9 rounded-lg border px-2 text-sm font-semibold transition ${
+                      isAnswered
+                        ? "border-emerald-300/50 bg-emerald-300/20 text-emerald-100"
+                        : isSkipped
+                          ? "border-amber-300/50 bg-amber-300/15 text-amber-100"
+                          : isCurrent
+                            ? "border-cyan-200 bg-cyan-300/20 text-white ring-2 ring-cyan-300/25"
+                            : "border-white/10 bg-slate-950/40 text-slate-400 hover:border-white/30"
+                    }`}
+                    key={question.id}
+                    onClick={() => {
+                      questionIndexRef.current = index;
+                      setQuestionIndex(index);
+                    }}
+                    type="button"
+                  >
+                    {index + 1}
+                  </button>
+                );
+              })}
+            </nav>
           </article>
         ) : (
           <div className="rounded-2xl border border-dashed border-white/15 p-10 text-center"><p className="text-white">This assessment has no MCQs.</p></div>
