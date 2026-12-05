@@ -443,7 +443,7 @@ export async function loadTeacherLiveAttempts(input: unknown) {
     schoolId: session.user.schoolId,
     assessmentId: parsed.data.assessmentId,
     status: { $in: ["in_progress", "interrupted", "expired", "completed", "closed"] },
-  }).sort({ startedAt: -1 }).toArray();
+  }).sort({ startedAt: -1, _id: -1 }).toArray();
   const attemptCountsByStudent = new Map<string, number>();
   const latestAttemptIdByStudent = new Map<string, string>();
   for (const attempt of attempts) {
@@ -456,7 +456,10 @@ export async function loadTeacherLiveAttempts(input: unknown) {
       latestAttemptIdByStudent.set(studentId, String(attempt._id));
     }
   }
-  const studentIds = attempts
+  const latestAttempts = attempts.filter(
+    (attempt) => latestAttemptIdByStudent.get(String(attempt.studentId)) === String(attempt._id),
+  );
+  const studentIds = latestAttempts
     .map((attempt) => String(attempt.studentId))
     .filter((id) => ObjectId.isValid(id))
     .map((id) => new ObjectId(id));
@@ -479,7 +482,7 @@ export async function loadTeacherLiveAttempts(input: unknown) {
       capturedAt?: string | Date;
     } | null
   >();
-  await Promise.all(attempts.map(async (attempt) => {
+  await Promise.all(latestAttempts.map(async (attempt) => {
     const student = studentsById.get(String(attempt.studentId));
     const location = attempt.location ?? student?.latestLoginLocation;
     if (
@@ -555,7 +558,7 @@ export async function loadTeacherLiveAttempts(input: unknown) {
   ).toArray();
   return {
     error: null,
-    attempts: attempts.flatMap((attempt) => {
+    attempts: latestAttempts.flatMap((attempt) => {
       const student = studentsById.get(String(attempt.studentId));
       if (!student) return [];
       const location = locationByAttemptId.get(String(attempt._id)) ?? null;
@@ -571,9 +574,10 @@ export async function loadTeacherLiveAttempts(input: unknown) {
           : String(attempt.startedAt ?? ""),
         status: String(attempt.status),
         endReason: typeof attempt.endReason === "string" ? attempt.endReason : null,
-        attemptNumber:
-          typeof attempt.attemptNumber === "number" ? attempt.attemptNumber : 1,
-        attemptCount: attemptCountsByStudent.get(String(attempt.studentId)) ?? 1,
+        restartCount: Math.max(
+          (attemptCountsByStudent.get(String(attempt.studentId)) ?? 1) - 1,
+          0,
+        ),
         canRestart:
           assessment.active === true &&
           attempt.status !== "in_progress" &&

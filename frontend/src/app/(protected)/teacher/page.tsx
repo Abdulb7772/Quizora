@@ -25,8 +25,7 @@ type LiveAttempt = {
   startedAt: string;
   status: string;
   endReason: string | null;
-  attemptNumber: number;
-  attemptCount: number;
+  restartCount: number;
   canRestart: boolean;
   score: number | null;
   totalQuestions: number | null;
@@ -364,7 +363,7 @@ export default function TeacherDashboardPage() {
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
                       <span className="rounded-full bg-emerald-300/10 px-3 py-1 text-xs font-semibold text-emerald-200">
-                        {inProgressCount} in progress · {startedStudents.length} attempts
+                        {inProgressCount} in progress · {startedStudents.length} students
                       </span>
                       <button
                         className="rounded-lg border border-rose-300/30 px-3 py-2 text-sm font-semibold text-rose-200 hover:bg-rose-300/10 disabled:opacity-50"
@@ -387,7 +386,8 @@ export default function TeacherDashboardPage() {
                           <div>
                             <p className="font-medium text-white">{attempt.name}</p>
                             <p className="mt-1 text-sm text-slate-400">
-                              {attempt.rollNumber} · Attempt {attempt.attemptNumber} of {attempt.attemptCount} ·{" "}
+                              {attempt.rollNumber} · {attempt.restartCount}{" "}
+                              {attempt.restartCount === 1 ? "restart" : "restarts"} ·{" "}
                               {attempt.status === "in_progress"
                                 ? "In progress"
                                 : attempt.status === "completed"

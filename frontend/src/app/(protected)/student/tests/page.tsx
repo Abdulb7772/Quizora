@@ -522,9 +522,24 @@ export default function StudentTestsPage() {
   const requestedMcqs = requestedAssessment
     ? mcqs.filter((mcq) => mcq.assessmentId === requestedAssessment.id)
     : [];
-  const takenAttempts = attempts.filter(
-    (attempt) => attempt.studentRollNumber === (student?.rollNumber ?? ""),
-  );
+  const takenAttemptsByAssessment = new Map<string, StudentAttempt>();
+  const currentStudentAttempts = attempts
+    .filter((attempt) => attempt.studentRollNumber === (student?.rollNumber ?? ""))
+    .sort(
+      (left, right) =>
+        new Date(right.submittedAt).getTime() - new Date(left.submittedAt).getTime(),
+    );
+  for (const attempt of currentStudentAttempts) {
+    if (!takenAttemptsByAssessment.has(attempt.assessmentId)) {
+      takenAttemptsByAssessment.set(attempt.assessmentId, attempt);
+    }
+  }
+  const takenAttempts = [...takenAttemptsByAssessment.values()].map((attempt) => ({
+    ...attempt,
+    restartCount:
+      attempt.restartCount ??
+      Math.max((attempt.attemptCount ?? attempt.attemptNumber ?? 1) - 1, 0),
+  }));
   const assessmentMcqs = activeAssessment
     ? mcqs.filter((mcq) => mcq.assessmentId === activeAssessment.id)
     : [];
@@ -743,8 +758,8 @@ export default function StudentTestsPage() {
             return (
               <article className="rounded-2xl border border-white/10 bg-white/[0.05] p-5" key={attempt.id}>
                 <p className="text-xs font-semibold uppercase tracking-wider text-indigo-300">
-                  Attempt {attempt.attemptNumber ?? 1} of {attempt.attemptCount ?? attempt.attemptNumber ?? 1} ·{" "}
-                  {(attempt.status ?? attempt.reason).replace(/-/g, " ")}
+                  {(attempt.status ?? attempt.reason).replace(/-/g, " ")} ·{" "}
+                  {attempt.restartCount} {attempt.restartCount === 1 ? "restart" : "restarts"}
                 </p>
                 <h2 className="mt-2 text-lg font-semibold text-white">
                   {attempt.assessmentTitle ?? assessment?.title ?? "Test"}

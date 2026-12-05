@@ -34,6 +34,7 @@ export type StudentAttempt = {
   totalQuestions?: number;
   assessmentTitle?: string;
   showAnswers?: boolean;
+  restartCount?: number;
 };
 
 export const teacherAssessmentsStorageKey = "quizora-teacher-assessments";

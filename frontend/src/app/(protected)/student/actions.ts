@@ -194,7 +194,7 @@ export async function loadStudentAssessmentData() {
   const storedAttempts = await database.collection("teacher_assessment_attempts").find({
     schoolId: account.schoolId,
     studentId: session.user.id,
-  }).sort({ startedAt: -1 }).toArray();
+  }).sort({ startedAt: -1, _id: -1 }).toArray();
   const historyAssessmentIds = [
     ...new Set(storedAttempts.map((attempt) => String(attempt.assessmentId))),
   ];
@@ -319,6 +319,16 @@ export async function loadStudentAssessmentData() {
           : "interrupted",
     };
   });
+  const latestAttemptsByAssessment = new Map<string, StudentAttempt>();
+  for (const attempt of studentAttempts) {
+    if (!latestAttemptsByAssessment.has(attempt.assessmentId)) {
+      latestAttemptsByAssessment.set(attempt.assessmentId, attempt);
+    }
+  }
+  const summarizedAttempts = [...latestAttemptsByAssessment.values()].map((attempt) => ({
+    ...attempt,
+    restartCount: Math.max((attempt.attemptCount ?? 1) - 1, 0),
+  }));
 
   const student: StudentProfile = {
     name: account.name,
@@ -350,7 +360,7 @@ export async function loadStudentAssessmentData() {
       question: String(mcq.question),
       options: Array.isArray(mcq.options) ? mcq.options.map(String) : [],
     })),
-    attempts: studentAttempts,
+    attempts: summarizedAttempts,
   };
 }
 
