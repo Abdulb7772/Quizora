@@ -27,6 +27,7 @@ export type NewAccount = Pick<
   | "email"
   | "name"
   | "passwordHash"
+  | "encryptedPassword"
   | "role"
   | "schoolId"
   | "rollNumber"
@@ -47,9 +48,7 @@ export class AccountModel {
       .find(
         {},
         {
-          projection: {
-            passwordHash: 0,
-          },
+          projection: { passwordHash: 0, encryptedPassword: 0 },
         },
       )
       .sort({ name: 1 })
@@ -64,16 +63,63 @@ export class AccountModel {
       .collection<AccountRecord>("users")
       .find(
         { schoolId, ...(role ? { role } : {}) },
-        { projection: { passwordHash: 0 } },
+        { projection: { passwordHash: 0, encryptedPassword: 0 } },
+      )
+      .sort({ name: 1 })
+      .toArray();
+  }
+
+  async listStudentCredentialsBySchoolId(
+    schoolId: string,
+  ): Promise<
+    Array<
+      WithId<
+        Pick<
+          UserRecord,
+          | "email"
+          | "name"
+          | "role"
+          | "schoolId"
+          | "isActive"
+          | "isVerified"
+          | "rollNumber"
+          | "classId"
+          | "subjects"
+          | "profileImageUrl"
+          | "encryptedPassword"
+        >
+      >
+    >
+  > {
+    return this.database
+      .collection<UserRecord>("users")
+      .find(
+        { schoolId, role: "student" },
+        {
+          projection: {
+            email: 1,
+            name: 1,
+            role: 1,
+            schoolId: 1,
+            isActive: 1,
+            isVerified: 1,
+            rollNumber: 1,
+            classId: 1,
+            subjects: 1,
+            profileImageUrl: 1,
+            encryptedPassword: 1,
+          },
+        },
       )
       .sort({ name: 1 })
       .toArray();
   }
 
   async findByEmail(email: string): Promise<StoredAccount | null> {
-    return this.database.collection<AccountRecord>("users").findOne({
-      email: email.toLowerCase(),
-    });
+    return this.database.collection<AccountRecord>("users").findOne(
+      { email: email.toLowerCase() },
+      { projection: { encryptedPassword: 0 } },
+    );
   }
 
   async findStudentBySchoolRollNumber(
@@ -91,7 +137,7 @@ export class AccountModel {
           ? { _id: { $ne: new ObjectId(excludeId) } }
           : {}),
       },
-      { projection: { passwordHash: 0 } },
+      { projection: { passwordHash: 0, encryptedPassword: 0 } },
     );
   }
 
@@ -271,7 +317,10 @@ export class AccountModel {
           ...(account.passwordHash ? { passwordHash: account.passwordHash } : {}),
         },
       },
-      { returnDocument: "after", projection: { passwordHash: 0 } },
+      {
+        returnDocument: "after",
+        projection: { passwordHash: 0, encryptedPassword: 0 },
+      },
     );
 
     return result;
@@ -287,12 +336,16 @@ export class AccountModel {
       classId: string;
       subjects: string[];
       passwordHash?: string;
+      encryptedPassword?: string;
       profileImageUrl?: string;
     },
   ): Promise<boolean> {
     const { ObjectId } = await import("mongodb");
     if (!ObjectId.isValid(id)) {
       return false;
+    }
+    if (student.passwordHash && !student.encryptedPassword) {
+      throw new Error("An encrypted password is required when changing a student password.");
     }
 
     const result = await this.database.collection<UserRecord>("users").updateOne(
@@ -304,7 +357,12 @@ export class AccountModel {
           rollNumber: student.rollNumber,
           classId: student.classId,
           subjects: student.subjects,
-          ...(student.passwordHash ? { passwordHash: student.passwordHash } : {}),
+          ...(student.passwordHash
+            ? {
+                passwordHash: student.passwordHash,
+                encryptedPassword: student.encryptedPassword,
+              }
+            : {}),
           ...(student.profileImageUrl
             ? { profileImageUrl: student.profileImageUrl }
             : {}),
@@ -329,7 +387,7 @@ export class AccountModel {
 
     return this.database
       .collection<UserRecord>("users")
-      .findOne({ _id: new ObjectId(id) });
+      .findOne({ _id: new ObjectId(id) }, { projection: { encryptedPassword: 0 } });
   }
 
   async updateLoginLocationLabel(
@@ -444,6 +502,7 @@ export class AccountModel {
     id: string,
     schoolId: string,
     passwordHash: string,
+    encryptedPassword: string,
   ): Promise<boolean> {
     if (!ObjectId.isValid(id)) {
       return false;
@@ -451,7 +510,7 @@ export class AccountModel {
 
     const result = await this.database.collection<UserRecord>("users").updateOne(
       { _id: new ObjectId(id), role: "student", schoolId, isActive: true },
-      { $set: { passwordHash } },
+      { $set: { passwordHash, encryptedPassword } },
     );
     return result.matchedCount === 1;
   }

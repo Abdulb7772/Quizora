@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { useEffect, useMemo, useState } from "react";
 import { ErrorMessage, Field, Form, Formik } from "formik";
 import { Document, HeadingLevel, Packer, Paragraph } from "docx";
 import mammoth from "mammoth";
 import * as Yup from "yup";
 
-import { uploadMcqFile } from "./actions";
+import { uploadMcqFile, uploadScenarioImage } from "./actions";
 import {
   deleteTeacherMcq,
   loadTeacherMcqs,
@@ -70,7 +71,20 @@ type McqFormValues = {
   options: string[];
 };
 
+type ScenarioFormValues = {
+  enabled: boolean;
+  id: string;
+  text: string;
+  imageUrl: string;
+};
+
 const emptyMcq: McqFormValues = { question: "", options: ["", "", "", ""] };
+const emptyScenario: ScenarioFormValues = {
+  enabled: false,
+  id: "",
+  text: "",
+  imageUrl: "",
+};
 
 type ImportedMcq = {
   question: string;
@@ -125,9 +139,11 @@ export default function UploadedMcqsPage() {
   const [mcqs, setMcqs] = useState<TeacherMcq[]>([]);
   const [selectedAssessmentId, setSelectedAssessmentId] = useState("");
   const [mcqValues, setMcqValues] = useState<McqFormValues>(emptyMcq);
+  const [scenario, setScenario] = useState<ScenarioFormValues>(emptyScenario);
   const [editingMcqId, setEditingMcqId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [importing, setImporting] = useState(false);
+  const [uploadingScenarioImage, setUploadingScenarioImage] = useState(false);
   const [uploadedFileUrl, setUploadedFileUrl] = useState("");
 
   useEffect(() => {
@@ -172,6 +188,13 @@ export default function UploadedMcqsPage() {
   const selectedClass = classes.find((item) => item.id === selectedAssessment?.classId);
   const assignedMcqs = mcqs.filter((item) => item.assessmentId === selectedAssessmentId);
 
+  const scenarioFields = () => ({
+    scenarioId: scenario.id,
+    ...(scenario.text.trim() ? { scenarioText: scenario.text.trim() } : {}),
+    ...(scenario.imageUrl ? { scenarioImageUrl: scenario.imageUrl } : {}),
+  });
+  const hasScenarioContent = () => Boolean(scenario.text.trim() || scenario.imageUrl);
+
   const saveMcq = async (
     values: McqFormValues,
     helpers: { setStatus: (message: string) => void; setSubmitting: (value: boolean) => void },
@@ -181,13 +204,31 @@ export default function UploadedMcqsPage() {
       helpers.setSubmitting(false);
       return;
     }
+    if (scenario.enabled && !hasScenarioContent()) {
+      helpers.setStatus("Add scenario text or upload a scenario image first.");
+      helpers.setSubmitting(false);
+      return;
+    }
 
     const nextMcqs = editingMcqId
-      ? mcqs.map((item) =>
-          item.id === editingMcqId
-            ? { ...item, question: values.question.trim(), options: values.options.map((option) => option.trim()) }
-            : item,
-        )
+      ? mcqs.map((item) => {
+          const isEditedQuestion = item.id === editingMcqId;
+          const sharesEditedScenario =
+            scenario.enabled && item.scenarioId === scenario.id;
+          if (!isEditedQuestion && !sharesEditedScenario) return item;
+          return {
+            id: item.id,
+            assessmentId: item.assessmentId,
+            question: isEditedQuestion ? values.question.trim() : item.question,
+            options: isEditedQuestion
+              ? values.options.map((option) => option.trim())
+              : item.options,
+            ...(item.correctOption !== undefined
+              ? { correctOption: item.correctOption }
+              : {}),
+            ...(scenario.enabled ? scenarioFields() : {}),
+          };
+        })
       : [
           ...mcqs,
           {
@@ -195,6 +236,7 @@ export default function UploadedMcqsPage() {
             assessmentId: selectedAssessment.id,
             question: values.question.trim(),
             options: values.options.map((option) => option.trim()),
+            ...(scenario.enabled ? scenarioFields() : {}),
           },
         ];
     const result = await saveTeacherMcqs({
@@ -221,6 +263,11 @@ export default function UploadedMcqsPage() {
       helpers.setSubmitting(false);
       return;
     }
+    if (scenario.enabled && !hasScenarioContent()) {
+      helpers.setStatus("Add scenario text or upload a scenario image first.");
+      helpers.setSubmitting(false);
+      return;
+    }
 
     const rows = bulkText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const parsed = rows.map((row) => row.split("|").map((part) => part.trim()));
@@ -229,6 +276,7 @@ export default function UploadedMcqsPage() {
       assessmentId: selectedAssessment.id,
       question: prompt,
       options: rowOptions,
+      ...(scenario.enabled ? scenarioFields() : {}),
     }));
     const nextMcqs = [...mcqs, ...added];
     const result = await saveTeacherMcqs({ mcqs: added });
@@ -249,7 +297,49 @@ export default function UploadedMcqsPage() {
       question: mcq.question,
       options: [...mcq.options, "", "", "", ""].slice(0, 4),
     });
+    setScenario(
+      mcq.scenarioId
+        ? {
+            enabled: true,
+            id: mcq.scenarioId,
+            text: mcq.scenarioText ?? "",
+            imageUrl: mcq.scenarioImageUrl ?? "",
+          }
+        : emptyScenario,
+    );
     setNotice("");
+  };
+
+  const startNewScenario = () => {
+    setEditingMcqId(null);
+    setMcqValues(emptyMcq);
+    setScenario({
+      enabled: true,
+      id: `scenario-${crypto.randomUUID()}`,
+      text: "",
+      imageUrl: "",
+    });
+    setNotice("");
+  };
+
+  const handleScenarioImageUpload = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    setUploadingScenarioImage(true);
+    setNotice("");
+    try {
+      const uploadedImage = await uploadScenarioImage(file);
+      setScenario((current) => ({ ...current, imageUrl: uploadedImage.secureUrl }));
+      setNotice("Scenario image uploaded.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Scenario image upload failed.");
+    } finally {
+      setUploadingScenarioImage(false);
+    }
   };
 
   const deleteMcq = async (mcqId: string) => {
@@ -301,6 +391,10 @@ export default function UploadedMcqsPage() {
       if (!selectedAssessment) setNotice("Select a test or paper before uploading MCQs.");
       return;
     }
+    if (scenario.enabled && !hasScenarioContent()) {
+      setNotice("Add scenario text or upload a scenario image before importing.");
+      return;
+    }
 
     setImporting(true);
     try {
@@ -331,6 +425,7 @@ export default function UploadedMcqsPage() {
         ...item,
         id: `mcq-${crypto.randomUUID()}`,
         assessmentId: selectedAssessment.id,
+        ...(scenario.enabled ? scenarioFields() : {}),
       }));
       const nextMcqs = [...mcqs, ...added];
       const result = await saveTeacherMcqs({ mcqs: added });
@@ -372,7 +467,13 @@ export default function UploadedMcqsPage() {
                 <button
                   className={`w-full rounded-xl border p-4 text-left transition ${selectedAssessmentId === assessment.id ? "border-cyan-300/60 bg-cyan-300/10" : "border-white/10 bg-slate-950/20 hover:border-white/25"}`}
                   key={assessment.id}
-                  onClick={() => { setSelectedAssessmentId(assessment.id); setNotice(""); }}
+                  onClick={() => {
+                    setSelectedAssessmentId(assessment.id);
+                    setEditingMcqId(null);
+                    setMcqValues(emptyMcq);
+                    setScenario(emptyScenario);
+                    setNotice("");
+                  }}
                   type="button"
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -401,6 +502,97 @@ export default function UploadedMcqsPage() {
               <p className="text-xs font-semibold uppercase tracking-wider text-cyan-300">{selectedAssessment.kind}</p>
               <h2 className="mt-1 text-xl font-semibold text-white">{selectedAssessment.title}</h2>
               <p className="mt-1 text-sm text-slate-400">{selectedClass?.name} · {selectedAssessment.subject} · {assignedMcqs.length} MCQs</p>
+              <section className="mt-5 rounded-xl border border-cyan-300/20 bg-cyan-300/[0.04] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-semibold text-white">Scenario context</h3>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Add a passage or image once, then add all related MCQs to the same scenario.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {scenario.enabled ? (
+                      <>
+                        <button
+                          className="rounded-lg border border-cyan-300/30 px-3 py-2 text-xs font-semibold text-cyan-100 hover:bg-cyan-300/10"
+                          onClick={startNewScenario}
+                          type="button"
+                        >
+                          Start new scenario
+                        </button>
+                        <button
+                          className="rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-white/5"
+                          onClick={() => setScenario(emptyScenario)}
+                          type="button"
+                        >
+                          End scenario
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="rounded-lg border border-cyan-300/30 px-3 py-2 text-xs font-semibold text-cyan-100 hover:bg-cyan-300/10"
+                        onClick={() => setScenario({
+                          enabled: true,
+                          id: `scenario-${crypto.randomUUID()}`,
+                          text: "",
+                          imageUrl: "",
+                        })}
+                        type="button"
+                      >
+                        Start scenario group
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {scenario.enabled ? (
+                  <div className="mt-4 space-y-3">
+                    <label className="block text-sm font-medium text-slate-200">
+                      Scenario / passage
+                      <textarea
+                        className="mt-2 min-h-24 w-full rounded-xl border border-white/10 bg-slate-950/40 px-4 py-3 text-white outline-none focus:border-cyan-300/60"
+                        maxLength={10000}
+                        onChange={(event) =>
+                          setScenario((current) => ({ ...current, text: event.target.value }))
+                        }
+                        placeholder="Write the shared scenario shown with every MCQ in this group"
+                        value={scenario.text}
+                      />
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-slate-200 hover:border-cyan-300/30">
+                      {uploadingScenarioImage ? "Uploading image..." : scenario.imageUrl ? "Replace scenario image" : "Upload scenario image"}
+                      <input
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        disabled={uploadingScenarioImage}
+                        onChange={handleScenarioImageUpload}
+                        type="file"
+                      />
+                    </label>
+                    {scenario.imageUrl ? (
+                      <div className="space-y-2">
+                        <Image
+                          alt="Scenario context"
+                          className="max-h-64 w-auto rounded-lg border border-white/10 object-contain"
+                          height={480}
+                          src={scenario.imageUrl}
+                          unoptimized
+                          width={720}
+                        />
+                        <button
+                          className="block text-xs font-semibold text-rose-200 hover:text-white"
+                          onClick={() => setScenario((current) => ({ ...current, imageUrl: "" }))}
+                          type="button"
+                        >
+                          Remove scenario image
+                        </button>
+                      </div>
+                    ) : null}
+                    <p className="text-xs text-slate-400">
+                      Add MCQs below to attach them to this scenario. Start a new scenario before adding a different context.
+                    </p>
+                  </div>
+                ) : null}
+              </section>
               <Formik<McqFormValues>
                 initialValues={mcqValues}
                 validationSchema={mcqSchema}
@@ -474,7 +666,58 @@ export default function UploadedMcqsPage() {
               {assignedMcqs.length ? (
                 <div className="mt-6 space-y-3 border-t border-white/10 pt-5">
                   <h3 className="font-semibold text-white">Questions in this {selectedAssessment.kind}</h3>
-                  {assignedMcqs.map((mcq, index) => <div className="rounded-xl border border-white/10 bg-slate-950/20 p-4" key={mcq.id}><div className="flex items-start justify-between gap-4"><p className="font-medium text-white">{index + 1}. {mcq.question}</p><div className="flex shrink-0 gap-3"><button className="text-sm font-semibold text-cyan-200 hover:text-white" onClick={() => editMcq(mcq)} type="button">Edit</button><button className="text-sm font-semibold text-red-300 hover:text-red-200" onClick={() => deleteMcq(mcq.id)} type="button">Delete</button></div></div><div className="mt-3 grid gap-2 text-xs text-slate-400 sm:grid-cols-2">{mcq.options.map((option, optionIndex) => <span key={`${mcq.id}-${optionIndex}`}>{optionLabels[optionIndex]}. {option}</span>)}</div></div>)}
+                  {assignedMcqs.map((mcq, index) => (
+                    <div className="rounded-xl border border-white/10 bg-slate-950/20 p-4" key={mcq.id}>
+                      {mcq.scenarioText || mcq.scenarioImageUrl ? (
+                        <div className="mb-3 rounded-lg border border-cyan-300/20 bg-cyan-300/[0.05] p-3">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-cyan-200">
+                            Scenario
+                          </p>
+                          {mcq.scenarioText ? (
+                            <p className="mt-2 whitespace-pre-wrap text-sm leading-5 text-slate-300">
+                              {mcq.scenarioText}
+                            </p>
+                          ) : null}
+                          {mcq.scenarioImageUrl ? (
+                            <Image
+                              alt="Scenario"
+                              className="mt-2 max-h-48 w-auto rounded object-contain"
+                              height={360}
+                              src={mcq.scenarioImageUrl}
+                              unoptimized
+                              width={540}
+                            />
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <div className="flex items-start justify-between gap-4">
+                        <p className="font-medium text-white">{index + 1}. {mcq.question}</p>
+                        <div className="flex shrink-0 gap-3">
+                          <button
+                            className="text-sm font-semibold text-cyan-200 hover:text-white"
+                            onClick={() => editMcq(mcq)}
+                            type="button"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            className="text-sm font-semibold text-red-300 hover:text-red-200"
+                            onClick={() => deleteMcq(mcq.id)}
+                            type="button"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-3 grid gap-2 text-xs text-slate-400 sm:grid-cols-2">
+                        {mcq.options.map((option, optionIndex) => (
+                          <span key={`${mcq.id}-${optionIndex}`}>
+                            {optionLabels[optionIndex]}. {option}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               ) : null}
             </>

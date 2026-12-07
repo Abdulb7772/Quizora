@@ -12,6 +12,10 @@ import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db/mongodb";
 import { writeActivity } from "@/lib/server/activity-log";
 import { getSchoolLogoUrl } from "@/lib/server/school-branding";
+import {
+  decryptStudentPassword,
+  encryptStudentPassword,
+} from "@/lib/server/student-password-crypto";
 
 const studentSchema = z.object({
   accountId: z.string().trim().optional(),
@@ -121,6 +125,9 @@ export async function saveStudentAccount(
   const passwordHash = parsed.data.password
     ? await hash(parsed.data.password, 12)
     : undefined;
+  const encryptedPassword = parsed.data.password
+    ? encryptStudentPassword(parsed.data.password)
+    : undefined;
 
   if (parsed.data.accountId) {
     const updated = await accounts.updateStudentForSchool(
@@ -133,6 +140,7 @@ export async function saveStudentAccount(
         classId: parsed.data.classId,
         subjects: parsed.data.subjects,
         ...(passwordHash ? { passwordHash } : {}),
+        ...(encryptedPassword ? { encryptedPassword } : {}),
         ...(parsed.data.profileImageUrl
           ? { profileImageUrl: parsed.data.profileImageUrl }
           : {}),
@@ -152,6 +160,7 @@ export async function saveStudentAccount(
     email: parsed.data.email.toLowerCase(),
     name: parsed.data.name,
     passwordHash: passwordHash!,
+    ...(encryptedPassword ? { encryptedPassword } : {}),
     role: "student",
     schoolId: session.user.schoolId,
     rollNumber,
@@ -194,11 +203,13 @@ export async function resetAllSchoolStudentPasswords() {
   for (const student of activeStudents) {
     const password = randomBytes(18).toString("base64url");
     const passwordHash = await hash(password, 12);
+    const encryptedPassword = encryptStudentPassword(password);
     try {
       const updated = await accounts.updateStudentPasswordForSchool(
         student._id.toString(),
         session.user.schoolId,
         passwordHash,
+        encryptedPassword,
       );
       if (!updated) {
         failedCount += 1;
@@ -241,9 +252,8 @@ export async function loadSchoolAdminStudents() {
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
     return { error: "Student accounts are unavailable without a database.", students: [] };
   }
-  const students = await new AccountModel(await getDatabase()).listBySchoolId(
+  const students = await new AccountModel(await getDatabase()).listStudentCredentialsBySchoolId(
     session.user.schoolId,
-    "student",
   );
   return {
     error: null,
@@ -254,6 +264,9 @@ export async function loadSchoolAdminStudents() {
       rollNumber: student.rollNumber ?? "",
       classId: student.classId ?? "",
       subjects: student.subjects ?? [],
+      portalPassword: student.encryptedPassword
+        ? decryptStudentPassword(student.encryptedPassword)
+        : "",
       profileImageUrl: student.profileImageUrl ?? null,
     })),
   };

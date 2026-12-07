@@ -16,6 +16,9 @@ export type TeacherMcq = {
   assessmentId: string;
   question: string;
   options: string[];
+  scenarioId?: string;
+  scenarioText?: string;
+  scenarioImageUrl?: string;
   correctOption?: number;
 };
 

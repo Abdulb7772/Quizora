@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useEffect, useMemo, useState } from "react";
 
 import { loadSchoolAdminAssessmentData } from "@/app/(protected)/school-admin/tests/actions";
@@ -159,6 +160,28 @@ export default function TestsPage() {
                     {index + 1}
                   </span>
                   <div className="min-w-0">
+                    {question.scenarioText || question.scenarioImageUrl ? (
+                      <div className="mb-3 rounded-lg border border-cyan-300/20 bg-cyan-300/[0.05] p-3">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-cyan-200">
+                          Scenario
+                        </p>
+                        {question.scenarioText ? (
+                          <p className="mt-2 whitespace-pre-wrap text-sm leading-5 text-slate-300">
+                            {question.scenarioText}
+                          </p>
+                        ) : null}
+                        {question.scenarioImageUrl ? (
+                          <Image
+                            alt="Scenario"
+                            className="mt-2 max-h-48 w-auto rounded object-contain"
+                            height={360}
+                            src={question.scenarioImageUrl}
+                            unoptimized
+                            width={540}
+                          />
+                        ) : null}
+                      </div>
+                    ) : null}
                     <h3 className="font-semibold text-white">{question.question}</h3>
                     <div className="mt-4 grid gap-2 sm:grid-cols-2">
                       {question.options.map((option, optionIndex) => (

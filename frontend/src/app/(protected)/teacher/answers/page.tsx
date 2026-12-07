@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useEffect, useMemo, useState } from "react";
 
 import type { SchoolClass, SchoolTeacher } from "@/lib/school-admin-data";
@@ -154,6 +155,28 @@ export default function TeacherAnswersPage() {
                         <tr className="align-top" key={mcq.id}>
                           <td className="px-4 py-4 font-semibold text-slate-400">{index + 1}</td>
                           <td className="px-4 py-4">
+                            {mcq.scenarioText || mcq.scenarioImageUrl ? (
+                              <div className="mb-3 rounded-lg border border-cyan-300/20 bg-cyan-300/[0.05] p-3">
+                                <p className="text-[10px] font-semibold uppercase tracking-wider text-cyan-200">
+                                  Scenario
+                                </p>
+                                {mcq.scenarioText ? (
+                                  <p className="mt-2 whitespace-pre-wrap text-sm leading-5 text-slate-300">
+                                    {mcq.scenarioText}
+                                  </p>
+                                ) : null}
+                                {mcq.scenarioImageUrl ? (
+                                  <Image
+                                    alt="Scenario"
+                                    className="mt-2 max-h-48 w-auto rounded object-contain"
+                                    height={360}
+                                    src={mcq.scenarioImageUrl}
+                                    unoptimized
+                                    width={540}
+                                  />
+                                ) : null}
+                              </div>
+                            ) : null}
                             <p className="font-medium text-white">{mcq.question}</p>
                             <div className="mt-3 grid gap-2 text-xs text-slate-400 sm:grid-cols-2">
                               {mcq.options.map((option, optionIndex) => (

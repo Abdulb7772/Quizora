@@ -6,6 +6,7 @@ export type UserRecord = {
   email: string;
   name: string;
   passwordHash: string;
+  encryptedPassword?: string;
   role: UserRole;
   schoolId: string | null;
   rollNumber?: string;

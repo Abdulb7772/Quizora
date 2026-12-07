@@ -155,6 +155,12 @@ export async function loadSchoolAdminAssessmentData() {
           options: Array.isArray(question.options)
             ? question.options.map(String)
             : [],
+          ...(typeof question.scenarioText === "string"
+            ? { scenarioText: question.scenarioText }
+            : {}),
+          ...(typeof question.scenarioImageUrl === "string"
+            ? { scenarioImageUrl: question.scenarioImageUrl }
+            : {}),
           correctOption:
             typeof question.correctOption === "number"
               ? question.correctOption

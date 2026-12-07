@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -658,6 +659,28 @@ export default function StudentTestsPage() {
               <p className="text-xs font-semibold uppercase tracking-wider text-cyan-300">{activeAssessment.title}</p>
               <p className="text-sm text-slate-400">{questionIndex + 1} / {currentMcqs.length}</p>
             </div>
+            {currentMcq.scenarioText || currentMcq.scenarioImageUrl ? (
+              <section className="mt-5 rounded-xl border border-cyan-300/20 bg-cyan-300/[0.05] p-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-cyan-200">
+                  Scenario
+                </p>
+                {currentMcq.scenarioText ? (
+                  <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-200">
+                    {currentMcq.scenarioText}
+                  </p>
+                ) : null}
+                {currentMcq.scenarioImageUrl ? (
+                  <Image
+                    alt="Scenario"
+                    className="mt-3 max-h-80 w-auto rounded-lg object-contain"
+                    height={600}
+                    src={currentMcq.scenarioImageUrl}
+                    unoptimized
+                    width={900}
+                  />
+                ) : null}
+              </section>
+            ) : null}
             <h1 className="mt-5 text-xl font-semibold text-white">{currentMcq.question}</h1>
             <div className="mt-6 space-y-3">
               {(optionOrders[currentMcq.id] ?? currentMcq.options.map((_, index) => index)).map(
@@ -837,6 +860,28 @@ export default function StudentTestsPage() {
                   <span className="text-xs font-semibold text-emerald-200">Correct</span>
                 ) : null}
               </div>
+              {question.scenarioText || question.scenarioImageUrl ? (
+                <section className="mt-4 rounded-xl border border-cyan-300/20 bg-cyan-300/[0.05] p-4">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-cyan-200">
+                    Scenario
+                  </p>
+                  {question.scenarioText ? (
+                    <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-200">
+                      {question.scenarioText}
+                    </p>
+                  ) : null}
+                  {question.scenarioImageUrl ? (
+                    <Image
+                      alt="Scenario"
+                      className="mt-3 max-h-80 w-auto rounded-lg object-contain"
+                      height={600}
+                      src={question.scenarioImageUrl}
+                      unoptimized
+                      width={900}
+                    />
+                  ) : null}
+                </section>
+              ) : null}
               <h2 className="mt-4 text-lg font-semibold text-white">{question.question}</h2>
               <div className="mt-5 space-y-3">
                 {(attemptReview?.optionOrders[question.id] ??

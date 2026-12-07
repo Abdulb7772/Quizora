@@ -78,10 +78,7 @@ export default function StudentsPage() {
     ]).then(([studentResult, classResult]) => {
       if (studentResult.error) showError(studentResult.error);
       else {
-        setStudents(studentResult.students.map((student) => ({
-          ...student,
-          portalPassword: "",
-        })));
+        setStudents(studentResult.students);
       }
       if (classResult.error) showError(classResult.error);
       else {
@@ -235,7 +232,7 @@ export default function StudentsPage() {
       }
       const studentClass = classes.find((classGroup) => classGroup.id === student.classId);
       x = 16;
-      [student.name, student.rollNumber, student.portalPassword || "Reset password to reveal", studentClass ? `${studentClass.name} - ${studentClass.section}` : "Unknown"].forEach((value, valueIndex) => {
+      [student.name, student.rollNumber, student.portalPassword || "Set password once", studentClass ? `${studentClass.name} - ${studentClass.section}` : "Unknown"].forEach((value, valueIndex) => {
         pdf.text(value, x, y);
         x += widths[valueIndex];
       });
@@ -400,9 +397,9 @@ export default function StudentsPage() {
 
       {resetCredentials.length ? (
         <section className="mt-6 rounded-2xl border border-amber-300/25 bg-amber-300/[0.06] p-5">
-          <h2 className="font-semibold text-amber-100">New student passwords</h2>
+          <h2 className="font-semibold text-amber-100">Updated student passwords</h2>
           <p className="mt-1 text-sm text-amber-100/70">
-            These credentials are shown only for this session. Download or securely copy them before leaving this page.
+            Passwords are saved securely and remain the same across devices until changed by the school admin.
           </p>
           <div className="mt-4 max-h-80 overflow-auto rounded-xl border border-white/10">
             <table className="w-full min-w-[640px] text-left text-sm">
@@ -435,7 +432,7 @@ export default function StudentsPage() {
           <div className="flex flex-col gap-3 border-b border-white/10 p-5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="text-lg font-semibold text-white">Student credentials</h2>
-              <p className="mt-1 text-sm text-slate-400">Download roll numbers and portal passwords for a selected class.</p>
+              <p className="mt-1 text-sm text-slate-400">Current passwords stay the same on every device. Passwords for older accounts can be saved here after changing them once.</p>
             </div>
             <div className="flex flex-wrap gap-3">
               <select className="rounded-xl border border-white/10 bg-slate-950/50 px-3 py-2.5 text-sm text-white outline-none focus:border-cyan-300/60" onChange={(event) => setSelectedClassId(event.target.value)} value={selectedClassId}>
@@ -463,7 +460,7 @@ export default function StudentsPage() {
                     <tr className="text-slate-300 transition hover:bg-white/[0.04]" key={student.id}>
                       <td className="px-5 py-4"><p className="font-semibold text-white">{student.name}</p><p className="mt-1 text-xs text-slate-500">{student.email}</p></td>
                       <td className="px-5 py-4 font-mono text-cyan-200">{student.rollNumber}</td>
-                      <td className="px-5 py-4 font-mono text-amber-200">{student.portalPassword || "Reset to reveal"}</td>
+                      <td className="px-5 py-4 font-mono text-amber-200">{student.portalPassword || "Set password once"}</td>
                       <td className="px-5 py-4">
                         <p>{studentClass ? `${studentClass.name} — ${studentClass.section}` : "Class unavailable"}</p>
                         <p className="mt-1 max-w-xs whitespace-normal text-xs text-slate-500">
@@ -703,9 +700,20 @@ export default function StudentsPage() {
                         <p className="mt-1 text-xs text-cyan-200/70">
                           Roll number is assigned securely when the account is saved.
                         </p>
-                        <p className="mt-2 text-xs text-cyan-200/70">
-                          Login password is generated automatically and cannot be changed manually.
+                        <label className="mt-2 block text-sm font-medium text-cyan-100" htmlFor="student-portal-password">
+                          Portal password
+                        </label>
+                        <p className="mt-1 text-xs text-cyan-200/70">
+                          This password stays the same across devices. Change it here only when needed.
                         </p>
+                        <Field
+                          autoComplete="off"
+                          className={fieldClass}
+                          id="student-portal-password"
+                          name="portalPassword"
+                          spellCheck={false}
+                          type="text"
+                        />
                         {!editingStudentId ? (
                           <p className="mt-2 font-mono text-sm text-amber-200">
                             Generated password: {values.portalPassword}
@@ -713,14 +721,14 @@ export default function StudentsPage() {
                         ) : (
                           <div className="mt-2 flex flex-wrap items-center gap-3">
                             <span className="text-xs text-cyan-200/70">
-                              {values.portalPassword ? `New password: ${values.portalPassword}` : "Stored passwords are never displayed."}
+                              {values.portalPassword ? "Generate a different password" : "Set a password"}
                             </span>
                             <button
                               className="text-xs font-semibold text-cyan-200 hover:text-white"
                               onClick={() => setFieldValue("portalPassword", generateStudentPassword())}
                               type="button"
                             >
-                              Reset password
+                              Generate password
                             </button>
                           </div>
                         )}

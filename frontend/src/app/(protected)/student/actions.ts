@@ -359,6 +359,13 @@ export async function loadStudentAssessmentData() {
       assessmentId: String(mcq.assessmentId),
       question: String(mcq.question),
       options: Array.isArray(mcq.options) ? mcq.options.map(String) : [],
+      ...(typeof mcq.scenarioId === "string" ? { scenarioId: mcq.scenarioId } : {}),
+      ...(typeof mcq.scenarioText === "string"
+        ? { scenarioText: mcq.scenarioText }
+        : {}),
+      ...(typeof mcq.scenarioImageUrl === "string"
+        ? { scenarioImageUrl: mcq.scenarioImageUrl }
+        : {}),
     })),
     attempts: summarizedAttempts,
   };
@@ -408,6 +415,9 @@ export async function loadStudentAttemptReview(input: unknown) {
     id: string;
     question: string;
     options: string[];
+    scenarioId?: string;
+    scenarioText?: string;
+    scenarioImageUrl?: string;
     correctOption?: number;
   }>("teacher_mcqs").find({
     schoolId: session.user.schoolId,
@@ -468,6 +478,15 @@ export async function loadStudentAttemptReview(input: unknown) {
         assessmentId: String(attempt.assessmentId),
         question: String(question.question),
         options: Array.isArray(question.options) ? question.options.map(String) : [],
+        ...(typeof question.scenarioId === "string"
+          ? { scenarioId: question.scenarioId }
+          : {}),
+        ...(typeof question.scenarioText === "string"
+          ? { scenarioText: question.scenarioText }
+          : {}),
+        ...(typeof question.scenarioImageUrl === "string"
+          ? { scenarioImageUrl: question.scenarioImageUrl }
+          : {}),
         ...(typeof question.correctOption === "number"
           ? { correctOption: question.correctOption }
           : {}),

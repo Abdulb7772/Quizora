@@ -14,20 +14,74 @@ const mcqSchema = z.object({
   assessmentId: z.string().min(1),
   question: z.string().trim().min(1).max(2000),
   options: z.array(z.string().trim().min(1).max(500)).length(4),
+  scenarioId: z.string().trim().min(1).max(100).optional(),
+  scenarioText: z.string().trim().max(10000).optional(),
+  scenarioImageUrl: z.string().url().optional(),
   correctOption: z.number().int().min(0).max(3).optional(),
+}).superRefine((mcq, context) => {
+  if (mcq.scenarioId && !mcq.scenarioText && !mcq.scenarioImageUrl) {
+    context.addIssue({
+      code: "custom",
+      message: "Add scenario text or an image for scenario-based MCQs.",
+      path: ["scenarioText"],
+    });
+  }
 });
+
+function isUploadedScenarioImage(
+  value: string,
+  schoolId: string,
+  teacherId: string,
+) {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+  if (!cloudName) return false;
+  const safeSegment = (part: string) => part.replace(/[^a-zA-Z0-9_-]/g, "-");
+  const folder = [
+    ...(process.env.CLOUDINARY_SCENARIO_FOLDER || "quizora/mcq-scenarios")
+      .split("/")
+      .filter(Boolean),
+    safeSegment(schoolId),
+    safeSegment(teacherId),
+  ].map(safeSegment).join("/");
+
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === "https:" &&
+      url.hostname === "res.cloudinary.com" &&
+      url.pathname.startsWith(`/${cloudName}/image/upload/`) &&
+      url.pathname.includes(`/${folder}/`)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export async function saveTeacherMcqs(input: unknown) {
   const session = await auth();
   if (session?.user.role !== "teacher" || !session.user.schoolId) {
     return { error: "Unauthorized." };
   }
+  const schoolId = session.user.schoolId;
 
   const parsed = z.object({
     mcqs: z.array(mcqSchema).min(1),
   }).safeParse(input);
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid MCQ data." };
+  }
+  if (
+    parsed.data.mcqs.some(
+      (mcq) =>
+        mcq.scenarioImageUrl &&
+        !isUploadedScenarioImage(
+          mcq.scenarioImageUrl,
+          schoolId,
+          session.user.id,
+        ),
+    )
+  ) {
+    return { error: "Scenario images must be uploaded to your school's Cloudinary folder." };
   }
 
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
@@ -47,7 +101,7 @@ export async function saveTeacherMcqs(input: unknown) {
   const ownedAssessments = await database.collection("teacher_assessments").find(
     {
       id: { $in: assessmentIds },
-      schoolId: session.user.schoolId,
+      schoolId,
       teacherId: session.user.id,
       classId: assignment.classId,
       subject: { $in: assignment.subjects },
@@ -80,6 +134,19 @@ export async function saveTeacherMcqs(input: unknown) {
             updatedAt: now,
           },
           $setOnInsert: { createdAt: now },
+          $unset: {
+            ...(!mcq.scenarioId
+              ? {
+                  scenarioId: "",
+                  scenarioText: "",
+                  scenarioImageUrl: "",
+                }
+              : {}),
+            ...(mcq.scenarioId && !mcq.scenarioText ? { scenarioText: "" } : {}),
+            ...(mcq.scenarioId && !mcq.scenarioImageUrl
+              ? { scenarioImageUrl: "" }
+              : {}),
+          },
         },
         upsert: true,
       },
@@ -176,6 +243,13 @@ export async function loadTeacherMcqs() {
       assessmentId: String(mcq.assessmentId),
       question: String(mcq.question),
       options: Array.isArray(mcq.options) ? mcq.options.map(String) : [],
+      ...(typeof mcq.scenarioId === "string" ? { scenarioId: mcq.scenarioId } : {}),
+      ...(typeof mcq.scenarioText === "string"
+        ? { scenarioText: mcq.scenarioText }
+        : {}),
+      ...(typeof mcq.scenarioImageUrl === "string"
+        ? { scenarioImageUrl: mcq.scenarioImageUrl }
+        : {}),
       correctOption:
         typeof mcq.correctOption === "number" ? mcq.correctOption : undefined,
     })),
