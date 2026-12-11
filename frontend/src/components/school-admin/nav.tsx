@@ -65,6 +65,17 @@ const links = [
     ),
   },
   {
+    label: "Attendance",
+    href: "/school-admin/attendance",
+    hint: "Class reports",
+    icon: (
+      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24">
+        <path d="M5 4v3M19 4v3M4 9h16M6 3h12a2 2 0 0 1 2 2v15H4V5a2 2 0 0 1 2-2Z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" />
+        <path d="m8 14 2 2 5-5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" />
+      </svg>
+    ),
+  },
+  {
     label: "Datesheet",
     href: "/school-admin/datesheet",
     hint: "Published schedule",

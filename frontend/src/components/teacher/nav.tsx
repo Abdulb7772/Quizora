@@ -21,6 +21,12 @@ const links = [
     icon: <><path d="M4 19V9M10 19V5M16 19v-8M22 19H2" stroke="currentColor" strokeLinecap="round" strokeWidth="1.7" /><path d="m4 7 6-3 6 4 6-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" /></>,
   },
   {
+    label: "Attendance",
+    href: "/teacher/attendance",
+    hint: "Class register",
+    icon: <><path d="M5 4v3M19 4v3M4 9h16M6 3h12a2 2 0 0 1 2 2v15H4V5a2 2 0 0 1 2-2Z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" /><path d="m8 14 2 2 5-5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" /></>,
+  },
+  {
     label: "Add test/papers",
     href: "/teacher/tests",
     hint: "Test and paper setup",

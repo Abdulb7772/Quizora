@@ -16,6 +16,27 @@ import {
   restartTeacherAssessmentAttempt,
   suspendTeacherAssessmentAttempt,
 } from "./tests/db-actions";
+import {
+  loadTeacherAttendance,
+  saveTeacherAttendance,
+} from "./attendance/actions";
+
+type AttendanceStatus = "present" | "absent";
+type AttendanceStudent = {
+  studentId: string;
+  name: string;
+  rollNumber: string;
+};
+type SavedAttendance = {
+  savedAt: string;
+  editUntil: string;
+  records: Array<AttendanceStudent & { status: AttendanceStatus }>;
+};
+
+function getLocalDateString() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
 
 type LiveAttempt = {
   id: string;
@@ -55,6 +76,15 @@ export default function TeacherDashboardPage() {
   const [suspendingAttemptId, setSuspendingAttemptId] = useState("");
   const [changingAssessmentId, setChangingAssessmentId] = useState("");
   const [copiedLocationId, setCopiedLocationId] = useState("");
+  const [attendanceDate, setAttendanceDate] = useState("");
+  const [todayAttendanceDate, setTodayAttendanceDate] = useState("");
+  const [attendanceStudents, setAttendanceStudents] = useState<AttendanceStudent[]>([]);
+  const [attendanceStatuses, setAttendanceStatuses] = useState<Record<string, AttendanceStatus>>({});
+  const [savedAttendance, setSavedAttendance] = useState<SavedAttendance | null>(null);
+  const [attendanceLoading, setAttendanceLoading] = useState(false);
+  const [attendanceSaving, setAttendanceSaving] = useState(false);
+  const [attendanceError, setAttendanceError] = useState("");
+  const [attendanceClock, setAttendanceClock] = useState(0);
 
   const refreshLiveAttempts = useCallback(async (activeAssessments: TeacherAssessment[]) => {
     try {
@@ -114,6 +144,70 @@ export default function TeacherDashboardPage() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    const updateClock = () => {
+      setAttendanceClock(Date.now());
+      setTodayAttendanceDate(getLocalDateString());
+    };
+    const initialTimer = window.setTimeout(() => {
+      setAttendanceDate(getLocalDateString());
+      updateClock();
+    }, 0);
+    const timer = window.setInterval(updateClock, 15_000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const assignedClassId = classes[0]?.id ?? "";
+
+  useEffect(() => {
+    if (!attendanceDate || !assignedClassId) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setAttendanceLoading(true);
+      void loadTeacherAttendance({
+        classId: assignedClassId,
+        date: attendanceDate,
+      }).then((result) => {
+        if (cancelled) return;
+        if (result.error) {
+          setAttendanceError(result.error);
+          setAttendanceStudents([]);
+          setSavedAttendance(null);
+          setAttendanceStatuses({});
+          return;
+        }
+        setAttendanceError("");
+        setAttendanceStudents(result.attendance?.records ?? result.students);
+        setSavedAttendance(result.attendance);
+        setAttendanceStatuses(
+          Object.fromEntries(
+            (result.attendance?.records ?? []).map((record) => [
+              record.studentId,
+              record.status,
+            ]),
+          ),
+        );
+      }).catch((loadError: unknown) => {
+        if (!cancelled) {
+          setAttendanceError(
+            loadError instanceof Error
+              ? `Could not load attendance: ${loadError.message}`
+              : "Could not load attendance.",
+          );
+        }
+      }).finally(() => {
+        if (!cancelled) setAttendanceLoading(false);
+      });
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [assignedClassId, attendanceDate]);
 
   const activeAssessments = useMemo(() => {
     const activeAssessment = assessments.find(
@@ -278,6 +372,48 @@ export default function TeacherDashboardPage() {
     }
   };
 
+  const saveAttendance = async () => {
+    if (!assignedClassId || !attendanceDate) return;
+    const records = attendanceStudents.flatMap((student) => {
+      const status = attendanceStatuses[student.studentId];
+      return status ? [{ studentId: student.studentId, status }] : [];
+    });
+    if (records.length !== attendanceStudents.length) {
+      setAttendanceError("Mark every student present or absent before saving attendance.");
+      return;
+    }
+
+    setAttendanceSaving(true);
+    setAttendanceError("");
+    try {
+      const result = await saveTeacherAttendance({
+        classId: assignedClassId,
+        date: attendanceDate,
+        records,
+      });
+      if (result.error || !result.savedAt || !result.editUntil) {
+        setAttendanceError(result.error ?? "Attendance could not be saved.");
+        return;
+      }
+      setSavedAttendance({
+        savedAt: result.savedAt,
+        editUntil: result.editUntil,
+        records: attendanceStudents.map((student) => ({
+          ...student,
+          status: attendanceStatuses[student.studentId],
+        })),
+      });
+    } catch (saveError) {
+      setAttendanceError(
+        saveError instanceof Error
+          ? `Could not save attendance: ${saveError.message}`
+          : "Could not save attendance.",
+      );
+    } finally {
+      setAttendanceSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-8">
       <header className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
@@ -318,6 +454,131 @@ export default function TeacherDashboardPage() {
           <p className="text-sm text-slate-400">Students currently taking them</p>
           <p className="mt-3 text-3xl font-semibold text-white">{totalStarted}</p>
         </article>
+      </section>
+
+      <section className="rounded-2xl border border-white/10 bg-white/[0.05] p-5">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+          <div>
+            <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">
+              Class register
+            </p>
+            <h2 className="mt-1 text-xl font-semibold text-white">Daily attendance</h2>
+            <p className="mt-1 text-sm text-slate-400">
+              Mark every student present or absent. Attendance can be edited for one hour after saving.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="text-sm font-medium text-slate-300">
+              Date
+              <input
+                className="mt-1 block rounded-xl border border-white/10 bg-slate-950/60 px-4 py-3 text-sm text-white outline-none focus:border-cyan-300/60"
+                max={todayAttendanceDate}
+                onChange={(event) => {
+                  setAttendanceLoading(true);
+                  setAttendanceStudents([]);
+                  setAttendanceStatuses({});
+                  setSavedAttendance(null);
+                  setAttendanceDate(event.target.value);
+                }}
+                type="date"
+                value={attendanceDate}
+              />
+            </label>
+            <Link
+              className="rounded-xl border border-cyan-300/30 px-4 py-3 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/10"
+              href="/teacher/attendance"
+            >
+              View attendance records
+            </Link>
+          </div>
+        </div>
+        {attendanceError ? (
+          <p className="mt-4 rounded-xl border border-rose-300/20 bg-rose-300/10 px-4 py-3 text-sm text-rose-100" role="alert">
+            {attendanceError}
+          </p>
+        ) : null}
+        {attendanceLoading ? (
+          <p className="mt-5 text-sm text-slate-400">Loading class attendance...</p>
+        ) : attendanceStudents.length ? (
+          <>
+            <div className="mt-5 overflow-x-auto rounded-xl border border-white/10">
+              <table className="w-full min-w-[560px] text-left text-sm">
+                <thead className="bg-slate-950/40 text-xs uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="px-4 py-3">Student</th>
+                    <th className="px-4 py-3">Roll number</th>
+                    <th className="px-4 py-3">Attendance</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/10">
+                  {attendanceStudents.map((student) => (
+                    <tr key={student.studentId}>
+                      <td className="px-4 py-3 font-medium text-white">{student.name}</td>
+                      <td className="px-4 py-3 font-mono text-cyan-100">{student.rollNumber}</td>
+                      <td className="px-4 py-3">
+                        {savedAttendance &&
+                        Date.parse(savedAttendance.editUntil) <= attendanceClock ? (
+                          <span className={savedAttendance.records.find((record) => record.studentId === student.studentId)?.status === "present" ? "font-semibold text-emerald-200" : "font-semibold text-rose-200"}>
+                            {savedAttendance.records.find((record) => record.studentId === student.studentId)?.status === "present" ? "Present" : "Absent"}
+                          </span>
+                        ) : (
+                          <div className="flex gap-4">
+                            {(["present", "absent"] as const).map((status) => (
+                              <label className="inline-flex items-center gap-2 text-slate-300" key={status}>
+                                <input
+                                  checked={attendanceStatuses[student.studentId] === status}
+                                  className="accent-cyan-300"
+                                  name={`attendance-${student.studentId}`}
+                                  onChange={() =>
+                                    setAttendanceStatuses((current) => ({
+                                      ...current,
+                                      [student.studentId]: status,
+                                    }))
+                                  }
+                                  type="radio"
+                                />
+                                {status === "present" ? "Present" : "Absent"}
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {savedAttendance ? (
+              <p className="mt-3 text-xs text-emerald-200">
+                Saved {new Date(savedAttendance.savedAt).toLocaleString()}.{" "}
+                {Date.parse(savedAttendance.editUntil) > attendanceClock
+                  ? `Editable until ${new Date(savedAttendance.editUntil).toLocaleTimeString()}.`
+                  : "The one-hour edit period has expired; this attendance is locked."}
+              </p>
+            ) : null}
+            {!savedAttendance ||
+            Date.parse(savedAttendance.editUntil) > attendanceClock ? (
+              <button
+                className="mt-4 rounded-xl bg-cyan-300 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={
+                  attendanceLoading ||
+                  attendanceSaving ||
+                  attendanceStudents.some((student) => !attendanceStatuses[student.studentId])
+                }
+                onClick={() => void saveAttendance()}
+                type="button"
+              >
+                {attendanceSaving
+                  ? savedAttendance ? "Saving changes..." : "Saving attendance..."
+                  : savedAttendance ? "Save changes" : "Save attendance"}
+              </button>
+            ) : null}
+          </>
+        ) : (
+          <p className="mt-5 rounded-xl border border-dashed border-white/15 p-5 text-sm text-slate-400">
+            {assignedClassId ? "No active students are assigned to your class." : "Your class assignment could not be loaded."}
+          </p>
+        )}
       </section>
 
       <section>

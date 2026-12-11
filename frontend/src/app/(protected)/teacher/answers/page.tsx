@@ -2,15 +2,27 @@
 
 import Image from "next/image";
 import { useEffect, useMemo, useState } from "react";
+import {
+  Document,
+  Packer,
+  Paragraph,
+  Table,
+  TableCell,
+  TableRow,
+  WidthType,
+} from "docx";
+import mammoth from "mammoth";
 
 import type { SchoolClass, SchoolTeacher } from "@/lib/school-admin-data";
 import type { TeacherAssessment, TeacherMcq } from "@/lib/teacher-data";
+import { uploadMcqFile } from "../mcqs/actions";
 import { saveTeacherMcqs } from "../mcqs/db-actions";
 import { loadTeacherMcqs } from "../mcqs/db-actions";
 import {
   loadTeacherAssignmentContext,
   loadTeacherAssessments,
 } from "../tests/db-actions";
+import { parseAnswerKey } from "./answer-key-import";
 
 const optionLabels = ["A", "B", "C", "D"];
 
@@ -21,6 +33,8 @@ export default function TeacherAnswersPage() {
   const [mcqs, setMcqs] = useState<TeacherMcq[]>([]);
   const [selectedAssessmentId, setSelectedAssessmentId] = useState("");
   const [notice, setNotice] = useState("");
+  const [importingAnswerKey, setImportingAnswerKey] = useState(false);
+  const [uploadedAnswerKeyUrl, setUploadedAnswerKeyUrl] = useState("");
 
   useEffect(() => {
     void Promise.all([
@@ -88,6 +102,124 @@ export default function TeacherAnswersPage() {
     }
   };
 
+  const downloadAnswerKeyTemplate = async () => {
+    if (!assignedMcqs.length) {
+      setNotice("Add MCQs before downloading an answer-key template.");
+      return;
+    }
+
+    const columnCount = Math.min(10, assignedMcqs.length);
+    const rows: TableRow[] = [];
+    for (let start = 0; start < assignedMcqs.length; start += columnCount) {
+      const cells = Array.from({ length: columnCount }, (_, columnIndex) => {
+        const questionNumber = start + columnIndex + 1;
+        const text = questionNumber <= assignedMcqs.length
+          ? `${questionNumber}. ____`
+          : "";
+        return new TableCell({
+          children: [new Paragraph({ text })],
+          width: { size: Math.floor(9000 / columnCount), type: WidthType.DXA },
+        });
+      });
+      rows.push(new TableRow({ children: cells }));
+    }
+
+    const document = new Document({
+      sections: [{
+        children: [
+          new Paragraph({ text: `${selectedAssessment?.title ?? "Assessment"} Answer Key` }),
+          new Paragraph("Replace each blank with A, B, C, or D. Keep the question numbers unchanged."),
+          new Table({
+            rows,
+            width: { size: 9000, type: WidthType.DXA },
+            columnWidths: Array(columnCount).fill(Math.floor(9000 / columnCount)),
+          }),
+        ],
+      }],
+    });
+    const blob = await Packer.toBlob(document);
+    const url = URL.createObjectURL(blob);
+    const anchor = window.document.createElement("a");
+    anchor.href = url;
+    anchor.download = "quizora-answer-key-template.docx";
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const importAnswerKeyFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !selectedAssessment) return;
+    if (file.size === 0 || file.size > 10 * 1024 * 1024) {
+      setNotice("Answer-key file must be 10 MB or smaller.");
+      return;
+    }
+
+    setImportingAnswerKey(true);
+    setNotice("");
+    try {
+      let text: string;
+      if (file.name.toLowerCase().endsWith(".docx")) {
+        text = (await mammoth.extractRawText({
+          arrayBuffer: await file.arrayBuffer(),
+        })).value;
+      } else if (file.name.toLowerCase().endsWith(".pdf")) {
+        const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+        pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
+        const pdf = await pdfjs.getDocument({
+          data: await file.arrayBuffer(),
+        }).promise;
+        const pages: string[] = [];
+        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+          const page = await pdf.getPage(pageNumber);
+          const content = await page.getTextContent();
+          pages.push(content.items.map((item) => ("str" in item ? item.str : "")).join("\n"));
+        }
+        text = pages.join("\n");
+      } else {
+        throw new Error("Choose a .docx Word file or a .pdf file.");
+      }
+
+      const parsedAnswers = parseAnswerKey(text);
+      const invalidQuestionNumber = [...parsedAnswers.keys()].find(
+        (questionNumber) => questionNumber > assignedMcqs.length,
+      );
+      if (invalidQuestionNumber) {
+        throw new Error(
+          `Question ${invalidQuestionNumber} is outside this assessment's ${assignedMcqs.length} MCQs.`,
+        );
+      }
+      const updates = assignedMcqs.flatMap((mcq, index) => {
+        const answer = parsedAnswers.get(index + 1);
+        return answer === undefined ? [] : [{ ...mcq, correctOption: answer }];
+      });
+      if (!updates.length) {
+        throw new Error("The answer key does not contain any question numbers from this assessment.");
+      }
+
+      const uploadedFile = await uploadMcqFile(file);
+      const result = await saveTeacherMcqs({ mcqs: updates });
+      if (result.error) {
+        setNotice(result.error);
+        return;
+      }
+      const updatesById = new Map(updates.map((mcq) => [mcq.id, mcq.correctOption]));
+      setMcqs((current) =>
+        current.map((mcq) =>
+          updatesById.has(mcq.id)
+            ? { ...mcq, correctOption: updatesById.get(mcq.id) }
+            : mcq,
+        ),
+      );
+      setUploadedAnswerKeyUrl(uploadedFile.secureUrl);
+      setNotice(`${updates.length} answer${updates.length === 1 ? "" : "s"} imported successfully.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "The answer-key file could not be imported.");
+    } finally {
+      setImportingAnswerKey(false);
+    }
+  };
+
   return (
     <div>
       <p className="text-sm font-semibold uppercase tracking-wider text-cyan-300">Question bank</p>
@@ -140,6 +272,46 @@ export default function TeacherAnswersPage() {
                 </div>
                 {notice ? <p className="text-sm text-cyan-200">{notice}</p> : null}
               </div>
+              <section className="mt-5 rounded-xl border border-cyan-300/20 bg-cyan-300/[0.04] p-4">
+                <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                  <div>
+                    <h3 className="font-semibold text-white">Import answer key</h3>
+                    <p className="mt-1 text-xs leading-5 text-slate-400">
+                      Upload a Word or PDF table with numbered entries such as 21. A, 22. B.
+                    </p>
+                  </div>
+                  <button
+                    className="shrink-0 rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-slate-200 hover:border-cyan-300/40 hover:text-white"
+                    onClick={() => void downloadAnswerKeyTemplate()}
+                    type="button"
+                  >
+                    Download Word template
+                  </button>
+                </div>
+                <label className="mt-4 block cursor-pointer rounded-xl border border-dashed border-cyan-300/30 bg-cyan-300/[0.05] p-4 text-center text-sm font-semibold text-cyan-100 hover:bg-cyan-300/10">
+                  {importingAnswerKey ? "Reading answer-key file..." : "Choose .docx or .pdf answer key"}
+                  <input
+                    accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    className="sr-only"
+                    disabled={importingAnswerKey}
+                    onChange={importAnswerKeyFile}
+                    type="file"
+                  />
+                </label>
+                {uploadedAnswerKeyUrl ? (
+                  <a
+                    className="mt-3 inline-block text-xs font-semibold text-cyan-200 underline underline-offset-4"
+                    href={uploadedAnswerKeyUrl}
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    Open uploaded answer key
+                  </a>
+                ) : null}
+                {notice ? (
+                  <p className="mt-3 text-sm text-cyan-100" role="status">{notice}</p>
+                ) : null}
+              </section>
               {assignedMcqs.length ? (
                 <div className="mt-5 overflow-x-auto rounded-xl border border-white/10">
                   <table className="w-full min-w-[620px] text-left text-sm">
