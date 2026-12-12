@@ -19,13 +19,13 @@ export default async function StudentLayout({
   const school = await getSchoolBranding(session.user.schoolId);
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-[linear-gradient(145deg,#07111f_0%,#0b1830_52%,#071b25_100%)] text-slate-100">
+    <div className="relative min-h-screen min-w-0 overflow-hidden bg-[linear-gradient(145deg,#07111f_0%,#0b1830_52%,#071b25_100%)] text-slate-100">
       <StudentNav
         logoUrl={school?.logoUrl}
         name={session.user.name ?? session.user.email ?? "Student"}
         schoolName={school?.name ?? "School"}
       />
-      <main className="mx-auto max-w-6xl px-6 py-10">{children}</main>
+      <main className="mx-auto min-w-0 max-w-6xl px-3 py-6 sm:px-6 sm:py-10">{children}</main>
     </div>
   );
 }

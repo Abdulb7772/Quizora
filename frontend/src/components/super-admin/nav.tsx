@@ -107,8 +107,24 @@ export function SuperAdminNav({ name }: { name: string }) {
   return (
     <>
       <header className="relative z-30 border-b border-white/10 bg-slate-950/35 shadow-lg shadow-slate-950/10 backdrop-blur-xl">
-        <div className="sa-header-inner flex items-center justify-between gap-4 py-3 pl-14 pr-4 transition-[padding] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] sm:pl-16 sm:pr-6">
+        <div className="sa-header-inner flex items-center justify-between gap-2 py-3 pl-4 pr-3 transition-[padding] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] sm:gap-4 sm:pl-6 sm:pr-6 md:pl-16">
           <div className="flex min-w-0 items-center gap-3">
+            <button
+              aria-controls="super-admin-drawer"
+              aria-expanded={open}
+              aria-label={open ? "Close navigation" : "Open navigation"}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-200 transition hover:border-cyan-300/40 hover:text-white md:hidden"
+              onClick={() => setOpen((value) => !value)}
+              type="button"
+            >
+              <svg aria-hidden="true" className="h-5 w-5" fill="none" viewBox="0 0 24 24">
+                {open ? (
+                  <path d="m6 6 12 12M18 6 6 18" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+                ) : (
+                  <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+                )}
+              </svg>
+            </button>
             <Link className="flex min-w-0 items-center gap-3" href="/super-admin">
               <span className="flex h-10 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-lg shadow-black/20">
                 <Image alt="Quizora" className="h-full w-full object-contain" height={40} priority src="/logo.png" width={96} />
@@ -137,8 +153,8 @@ export function SuperAdminNav({ name }: { name: string }) {
 
       <aside
         aria-label="Super admin navigation"
-        className={`sa-drawer fixed inset-y-0 left-0 z-50 flex flex-col overflow-hidden border-r border-cyan-300/20 bg-[#07111f] transition-[width] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          open ? "w-60" : "w-12"
+        className={`sa-drawer fixed inset-y-0 left-0 z-50 flex flex-col overflow-hidden border-r border-cyan-300/20 bg-[#07111f] transition-[width,transform] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          open ? "w-60 translate-x-0" : "w-12 -translate-x-full md:translate-x-0"
         }`}
         data-open={open}
         id="super-admin-drawer"

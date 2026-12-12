@@ -82,7 +82,7 @@ export function TeacherNav({
   return (
     <>
       <header className="relative z-30 border-b border-white/10 bg-slate-950/35 backdrop-blur-xl">
-        <div className="flex items-center justify-between gap-4 py-3 pl-14 pr-4 sm:pl-16 sm:pr-6">
+        <div className="flex items-center justify-between gap-2 py-3 pl-4 pr-3 sm:gap-4 sm:pl-6 sm:pr-6 md:pl-16">
           <Link className="flex min-w-0 items-center gap-3" href="/teacher">
             <span className="flex h-10 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-1 sm:w-20">
               <Image

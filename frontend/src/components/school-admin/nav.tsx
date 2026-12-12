@@ -117,7 +117,7 @@ export function SchoolAdminNav({
   return (
     <>
       <header className="relative z-30 border-b border-white/10 bg-slate-950/35 shadow-lg shadow-slate-950/10 backdrop-blur-xl">
-        <div className="school-admin-header-inner flex items-center justify-between gap-4 py-3 pl-14 pr-4 transition-[padding] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] sm:pl-16 sm:pr-6">
+        <div className="school-admin-header-inner flex items-center justify-between gap-2 py-3 pl-4 pr-3 transition-[padding] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] sm:gap-4 sm:pl-6 sm:pr-6 md:pl-16">
           <div className="flex min-w-0 items-center gap-3">
             <Link className="flex min-w-0 items-center gap-3" href="/school-admin">
               <span className="flex h-10 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-1 shadow-lg shadow-black/20 sm:w-20">

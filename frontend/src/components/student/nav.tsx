@@ -14,7 +14,7 @@ export function StudentNav({
 }) {
   return (
     <header className="border-b border-white/10 bg-slate-950/40 backdrop-blur-xl">
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-4">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-3 sm:flex-nowrap sm:gap-4 sm:px-6 sm:py-4">
         <Link className="flex min-w-0 shrink items-center gap-3" href="/student">
           <span className="flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-1 sm:w-20">
           <Image
@@ -32,7 +32,7 @@ export function StudentNav({
             <span className="block text-xs text-slate-400">Student workspace</span>
           </span>
         </Link>
-        <nav className="flex items-center gap-3 text-sm font-medium text-slate-300 sm:gap-5">
+        <nav className="order-3 flex w-full items-center justify-center gap-6 text-sm font-medium text-slate-300 sm:order-none sm:w-auto sm:gap-5">
           <Link className="transition hover:text-cyan-200" href="/student">
             Overview
           </Link>
@@ -40,7 +40,7 @@ export function StudentNav({
             My tests
           </Link>
         </nav>
-        <div className="flex items-center gap-4">
+        <div className="ml-auto flex items-center gap-2 sm:gap-4">
           <span className="hidden text-sm text-slate-500 sm:inline">{name}</span>
           <SignOutButton />
         </div>
