@@ -13,6 +13,7 @@ import {
 import { AccountModel } from "@backend/models/account.model";
 import { resolveLocationLabel } from "@backend/services/auth.service";
 import { SchoolAdminModel } from "@backend/models/school-admin.model";
+import { calculateAssessmentScore } from "@/lib/assessment-scoring";
 
 const assessmentSchema = z.object({
   id: z.string().min(1),
@@ -25,32 +26,6 @@ const assessmentSchema = z.object({
   active: z.boolean().optional(),
   createdAt: z.string(),
 });
-
-function calculateAssessmentScore(
-  questions: Array<{ id?: unknown; correctOption?: unknown }>,
-  answers: unknown,
-) {
-  const answerMap =
-    answers && typeof answers === "object" && !Array.isArray(answers)
-      ? (answers as Record<string, unknown>)
-      : {};
-  const score = questions.reduce(
-    (total, question) =>
-      total +
-      (typeof question.correctOption === "number" &&
-      answerMap[String(question.id)] === question.correctOption
-        ? 1
-        : 0),
-    0,
-  );
-  return {
-    score,
-    totalQuestions: questions.length,
-    percentage: questions.length
-      ? Math.round((score / questions.length) * 100)
-      : 0,
-  };
-}
 
 function shuffle<T>(items: T[]) {
   const shuffledItems = [...items];
@@ -583,24 +558,9 @@ export async function loadTeacherLiveAttempts(input: unknown) {
           attempt.status !== "in_progress" &&
           latestAttemptIdByStudent.get(String(attempt.studentId)) === String(attempt._id) &&
           !attempt.restartIssuedAt,
-        score:
-          typeof attempt.score === "number"
-            ? attempt.score
-            : isFinished
-              ? calculated.score
-              : null,
-        totalQuestions:
-          typeof attempt.totalQuestions === "number"
-            ? attempt.totalQuestions
-            : isFinished
-              ? calculated.totalQuestions
-              : null,
-        percentage:
-          typeof attempt.percentage === "number"
-            ? attempt.percentage
-            : isFinished
-              ? calculated.percentage
-              : null,
+        score: isFinished ? calculated.score : null,
+        totalQuestions: isFinished ? calculated.totalQuestions : null,
+        percentage: isFinished ? calculated.percentage : null,
         remainingSeconds:
           typeof attempt.remainingSeconds === "number" ? attempt.remainingSeconds : null,
         location:
@@ -735,15 +695,9 @@ export async function loadTeacherScoreReport(input: unknown) {
       attemptNumber,
       attemptCount: totalAttemptsByStudent.get(studentId) ?? 1,
       status: String(attempt.status),
-      score: typeof attempt.score === "number" ? attempt.score : calculated.score,
-      totalQuestions:
-        typeof attempt.totalQuestions === "number"
-          ? attempt.totalQuestions
-          : calculated.totalQuestions,
-      percentage:
-        typeof attempt.percentage === "number"
-          ? attempt.percentage
-          : calculated.percentage,
+      score: calculated.score,
+      totalQuestions: calculated.totalQuestions,
+      percentage: calculated.percentage,
       submittedAt: endedAt.toISOString(),
     });
   }

@@ -4,6 +4,7 @@ import { ObjectId } from "mongodb";
 
 import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db/mongodb";
+import { calculateAssessmentScore } from "@/lib/assessment-scoring";
 import { SchoolAdminModel } from "@backend/models/school-admin.model";
 
 export async function loadSchoolAdminAssessmentData() {
@@ -99,21 +100,9 @@ export async function loadSchoolAdminAssessmentData() {
           attempt.answers && typeof attempt.answers === "object"
             ? attempt.answers as Record<string, unknown>
             : {};
-        const calculatedScore = assessmentQuestions.reduce(
-          (score, question) =>
-            score +
-            (typeof question.correctOption === "number" &&
-            answers[String(question.id)] === question.correctOption
-              ? 1
-              : 0),
-          0,
-        );
-        const score =
-          typeof attempt.score === "number" ? attempt.score : calculatedScore;
-        const total =
-          typeof attempt.totalQuestions === "number"
-            ? attempt.totalQuestions
-            : assessmentQuestions.length;
+        const calculated = calculateAssessmentScore(assessmentQuestions, answers);
+        const score = calculated.score;
+        const total = calculated.totalQuestions;
         const submittedDate = attempt.endedAt ?? attempt.updatedAt ?? attempt.startedAt;
         const submittedAt =
           submittedDate instanceof Date
@@ -127,12 +116,7 @@ export async function loadSchoolAdminAssessmentData() {
           status: String(attempt.status),
           score,
           total,
-          percentage:
-            typeof attempt.percentage === "number"
-              ? attempt.percentage
-              : total
-                ? Math.round((score / total) * 100)
-                : 0,
+          percentage: calculated.percentage,
           submittedAt,
         }];
       });

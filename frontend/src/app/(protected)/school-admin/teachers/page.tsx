@@ -29,6 +29,7 @@ type TeacherFormValues = {
   portalPassword: string;
   classId: string;
   subjects: string[];
+  isClassTeacher: boolean;
 };
 
 const fieldClass =
@@ -62,6 +63,7 @@ function makeTeacherSchema(editing: boolean, classGroups: SchoolClass[]) {
           );
         },
       ),
+    isClassTeacher: Yup.boolean(),
   });
 }
 
@@ -108,6 +110,7 @@ export default function TeachersPage() {
       portalPassword: "",
       classId: "",
       subjects: [],
+      isClassTeacher: false,
     });
   };
 
@@ -119,6 +122,7 @@ export default function TeachersPage() {
       portalPassword: teacher.portalPassword ?? "",
       classId: teacher.classId,
       subjects: teacher.subjects,
+      isClassTeacher: teacher.isClassTeacher ?? false,
     });
   };
 
@@ -191,9 +195,16 @@ export default function TeachersPage() {
                     </h2>
                     <p className="mt-1 truncate text-sm text-slate-400">{teacher.email}</p>
                   </div>
-                  <span className="rounded-full bg-emerald-300/10 px-2.5 py-1 text-xs font-semibold text-emerald-200">
-                    Assigned
-                  </span>
+                  <div className="flex shrink-0 flex-col items-end gap-2">
+                    <span className="rounded-full bg-emerald-300/10 px-2.5 py-1 text-xs font-semibold text-emerald-200">
+                      Assigned
+                    </span>
+                    {teacher.isClassTeacher ? (
+                      <span className="rounded-full bg-cyan-300/10 px-2.5 py-1 text-xs font-semibold text-cyan-100">
+                        Class teacher
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
                 <div className="mt-5 rounded-xl border border-white/10 bg-slate-950/30 p-3">
                   <p className="text-xs uppercase tracking-wider text-slate-500">Assignment</p>
@@ -288,6 +299,19 @@ export default function TeachersPage() {
                 setSubmitting(false);
                 return;
               }
+              const duplicateClassTeacher =
+                values.isClassTeacher &&
+                teachers.some(
+                  (teacher) =>
+                    teacher.id !== editingTeacherId &&
+                    teacher.classId === values.classId &&
+                    teacher.isClassTeacher,
+                );
+              if (duplicateClassTeacher) {
+                setStatus("This class already has a class teacher. Edit that teacher's assignment first.");
+                setSubmitting(false);
+                return;
+              }
 
               const existingTeacher = teachers.find(
                 (teacher) => teacher.id === editingTeacherId,
@@ -298,6 +322,7 @@ export default function TeachersPage() {
                 email: cleanEmail,
                 classId: values.classId,
                 subjects: cleanSubjects,
+                isClassTeacher: values.isClassTeacher,
                 ...(cleanPassword ? { password: cleanPassword } : {}),
               });
               if (accountResult.error) {
@@ -313,6 +338,7 @@ export default function TeachersPage() {
                 email: cleanEmail,
                 classId: values.classId,
                 subjects: cleanSubjects,
+                isClassTeacher: values.isClassTeacher,
                 portalPassword: cleanPassword || existingTeacher?.portalPassword,
               };
 
@@ -453,6 +479,19 @@ export default function TeachersPage() {
                         </ErrorMessage>
                       </label>
                     </div>
+                    <label className="flex items-start gap-3 rounded-xl border border-white/10 bg-slate-950/25 p-4 text-sm text-slate-200">
+                      <Field
+                        className="mt-0.5 h-4 w-4 shrink-0 accent-cyan-300"
+                        name="isClassTeacher"
+                        type="checkbox"
+                      />
+                      <span>
+                        <span className="block font-semibold">Mark as class teacher</span>
+                        <span className="mt-1 block text-xs text-slate-400">
+                          Each class can have only one class teacher.
+                        </span>
+                      </span>
+                    </label>
                   </div>
 
                   {status ? (

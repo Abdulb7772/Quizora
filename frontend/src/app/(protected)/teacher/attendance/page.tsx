@@ -20,7 +20,7 @@ type AttendanceDay = {
     studentId: string;
     name: string;
     rollNumber: string;
-    status: "present" | "absent";
+    status: "present" | "absent" | "leave";
   }>;
 };
 
@@ -52,9 +52,11 @@ export default function TeacherAttendancePage() {
         rollNumber: string;
         presentDays: number;
         totalDays: number;
+        leaveDays: number;
       }>();
       let presentCount = 0;
       let absentCount = 0;
+      let leaveCount = 0;
       for (const day of attendanceResult.records) {
         for (const student of day.records) {
           const current = studentStats.get(student.studentId) ?? {
@@ -62,12 +64,17 @@ export default function TeacherAttendancePage() {
             rollNumber: student.rollNumber,
             presentDays: 0,
             totalDays: 0,
+            leaveDays: 0,
           };
-          current.totalDays += 1;
-          if (student.status === "present") {
+          if (student.status === "leave") {
+            current.leaveDays += 1;
+            leaveCount += 1;
+          } else if (student.status === "present") {
+            current.totalDays += 1;
             current.presentDays += 1;
             presentCount += 1;
           } else {
+            current.totalDays += 1;
             absentCount += 1;
           }
           studentStats.set(student.studentId, current);
@@ -81,6 +88,7 @@ export default function TeacherAttendancePage() {
             attendanceDays: attendanceResult.records.length,
             presentCount,
             absentCount,
+            leaveCount,
             students: [...studentStats.entries()]
               .map(([studentId, stats]) => ({
                 studentId,
@@ -158,8 +166,14 @@ export default function TeacherAttendancePage() {
                             <span className="block truncate text-sm font-medium text-white">{student.name}</span>
                             <span className="font-mono text-xs text-slate-400">{student.rollNumber}</span>
                           </span>
-                          <span className={student.status === "present" ? "text-xs font-semibold text-emerald-200" : "text-xs font-semibold text-rose-200"}>
-                            {student.status === "present" ? "Present" : "Absent"}
+                          <span className={`text-xs font-semibold ${
+                            student.status === "present"
+                              ? "text-emerald-200"
+                              : student.status === "leave"
+                                ? "text-amber-200"
+                                : "text-rose-200"
+                          }`}>
+                            {student.status === "leave" ? "On leave" : student.status === "present" ? "Present" : "Absent"}
                           </span>
                         </div>
                       ))}

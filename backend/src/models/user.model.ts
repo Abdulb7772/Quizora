@@ -12,6 +12,7 @@ export type UserRecord = {
   rollNumber?: string;
   classId?: string;
   subjects?: string[];
+  isClassTeacher?: boolean;
   profileImageUrl?: string;
   isActive: boolean;
   isVerified: boolean;

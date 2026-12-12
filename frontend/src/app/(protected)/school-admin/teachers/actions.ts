@@ -5,7 +5,7 @@ import { ObjectId } from "mongodb";
 import { z } from "zod";
 
 import { auth } from "@/auth";
-import { AccountModel } from "@backend/models/account.model";
+import { AccountModel, type StoredAccount } from "@backend/models/account.model";
 import { SchoolAdminModel } from "@backend/models/school-admin.model";
 import { getDatabase } from "@/lib/db/mongodb";
 import { writeActivity } from "@/lib/server/activity-log";
@@ -17,7 +17,27 @@ const teacherAccountSchema = z.object({
   password: z.string().min(8).max(128).optional(),
   classId: z.string().trim().min(1).max(80),
   subjects: z.array(z.string().trim().min(1).max(60)).min(1).max(40),
+  isClassTeacher: z.boolean().default(false),
 });
+
+function isDuplicateClassTeacherError(error: unknown) {
+  if (
+    typeof error !== "object" ||
+    error === null ||
+    !("code" in error) ||
+    error.code !== 11000 ||
+    !("keyPattern" in error)
+  ) {
+    return false;
+  }
+  const keyPattern = error.keyPattern;
+  return (
+    typeof keyPattern === "object" &&
+    keyPattern !== null &&
+    "schoolId" in keyPattern &&
+    "classId" in keyPattern
+  );
+}
 
 export async function saveTeacherAccount(input: unknown) {
   const session = await auth();
@@ -43,6 +63,15 @@ export async function saveTeacherAccount(input: unknown) {
 
   const database = await getDatabase();
   const accounts = new AccountModel(database);
+  const users = database.collection("users");
+  await users.createIndex(
+    { schoolId: 1, classId: 1 },
+    {
+      unique: true,
+      name: "one_class_teacher_per_school_class",
+      partialFilterExpression: { role: "teacher", isClassTeacher: true },
+    },
+  );
   const classes = await new SchoolAdminModel(database).list(
     "classes",
     session.user.schoolId,
@@ -54,6 +83,23 @@ export async function saveTeacherAccount(input: unknown) {
     parsed.data.subjects.some((subject) => !teacherClass.subjects.includes(subject))
   ) {
     return { error: "Choose subjects assigned to a class in your school.", id: null };
+  }
+  const conflictingClassTeacher = parsed.data.isClassTeacher
+    ? await users.findOne({
+        schoolId: session.user.schoolId,
+        role: "teacher",
+        classId: parsed.data.classId,
+        isClassTeacher: true,
+        ...(parsed.data.accountId
+          ? { _id: { $ne: new ObjectId(parsed.data.accountId) } }
+          : {}),
+      })
+    : null;
+  if (conflictingClassTeacher) {
+    return {
+      error: "This class already has a class teacher. Edit that teacher's assignment first.",
+      id: null,
+    };
   }
   const conflictingTeacher = await database.collection("users").findOne({
     schoolId: session.user.schoolId,
@@ -77,22 +123,34 @@ export async function saveTeacherAccount(input: unknown) {
   }
 
   if (parsed.data.accountId) {
-    const updatedAccount = await accounts.updateManagedAccount(
-      parsed.data.accountId,
-      {
-        name: parsed.data.name,
-        email: parsed.data.email,
-        role: "teacher",
-        schoolId: session.user.schoolId,
-        classId: parsed.data.classId,
-        subjects: parsed.data.subjects,
-        ...(parsed.data.password
-          ? { passwordHash: await hash(parsed.data.password, 12) }
-          : {}),
-      },
-      session.user.schoolId,
-      "teacher",
-    );
+    let updatedAccount: StoredAccount | null;
+    try {
+      updatedAccount = await accounts.updateManagedAccount(
+        parsed.data.accountId,
+        {
+          name: parsed.data.name,
+          email: parsed.data.email,
+          role: "teacher",
+          schoolId: session.user.schoolId,
+          classId: parsed.data.classId,
+          subjects: parsed.data.subjects,
+          isClassTeacher: parsed.data.isClassTeacher,
+          ...(parsed.data.password
+            ? { passwordHash: await hash(parsed.data.password, 12) }
+            : {}),
+        },
+        session.user.schoolId,
+        "teacher",
+      );
+    } catch (error) {
+      if (isDuplicateClassTeacherError(error) && parsed.data.isClassTeacher) {
+        return {
+          error: "This class already has a class teacher. Edit that teacher's assignment first.",
+          id: null,
+        };
+      }
+      throw error;
+    }
 
     if (!updatedAccount) {
       return { error: "The teacher account could not be updated.", id: null };
@@ -101,26 +159,46 @@ export async function saveTeacherAccount(input: unknown) {
       action: "teacher_updated",
       description: `Updated teacher ${parsed.data.name} assignment`,
     });
-    return { error: null, id: updatedAccount._id.toString() };
+    return {
+      error: null,
+      id: updatedAccount._id.toString(),
+      isClassTeacher: updatedAccount.isClassTeacher ?? false,
+    };
   }
 
-  const account = await accounts.create({
-    email: parsed.data.email.toLowerCase(),
-    name: parsed.data.name,
-    passwordHash: await hash(parsed.data.password!, 12),
-    role: "teacher",
-    schoolId: session.user.schoolId,
-    classId: parsed.data.classId,
-    subjects: parsed.data.subjects,
-    isActive: true,
-    isVerified: true,
-  });
+  let account: StoredAccount;
+  try {
+    account = await accounts.create({
+      email: parsed.data.email.toLowerCase(),
+      name: parsed.data.name,
+      passwordHash: await hash(parsed.data.password!, 12),
+      role: "teacher",
+      schoolId: session.user.schoolId,
+      classId: parsed.data.classId,
+      subjects: parsed.data.subjects,
+      isClassTeacher: parsed.data.isClassTeacher,
+      isActive: true,
+      isVerified: true,
+    });
+  } catch (error) {
+    if (isDuplicateClassTeacherError(error) && parsed.data.isClassTeacher) {
+      return {
+        error: "This class already has a class teacher. Edit that teacher's assignment first.",
+        id: null,
+      };
+    }
+    throw error;
+  }
 
   await writeActivity(session.user, {
     action: "teacher_created",
     description: `Added teacher ${parsed.data.name}`,
   });
-  return { error: null, id: account._id.toString() };
+  return {
+    error: null,
+    id: account._id.toString(),
+    isClassTeacher: account.isClassTeacher ?? false,
+  };
 }
 
 export async function loadSchoolAdminTeachers() {
@@ -144,6 +222,7 @@ export async function loadSchoolAdminTeachers() {
       email: teacher.email,
       classId: teacher.classId ?? "",
       subjects: teacher.subjects ?? [],
+      isClassTeacher: teacher.isClassTeacher ?? false,
     })),
   };
 }

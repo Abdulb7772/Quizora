@@ -12,6 +12,7 @@ import type {
   TeacherAssessment,
   TeacherMcq,
 } from "@/lib/teacher-data";
+import { calculateAssessmentScore } from "@/lib/assessment-scoring";
 import { z } from "zod";
 
 type StudentProfile = {
@@ -253,18 +254,7 @@ export async function loadStudentAssessmentData() {
         ? (attempt.answers as Record<string, number>)
         : {};
     const questions = historyQuestionsByAssessment.get(assessmentId) ?? [];
-    const score =
-      typeof attempt.score === "number"
-        ? attempt.score
-        : questions.reduce(
-            (total, question) =>
-              total +
-              (typeof question.correctOption === "number" &&
-              answers[String(question.id)] === question.correctOption
-                ? 1
-                : 0),
-            0,
-          );
+    const calculated = calculateAssessmentScore(questions, answers);
     const endedAt = attempt.endedAt ?? attempt.updatedAt ?? attempt.startedAt;
     const status = String(attempt.status);
     const reason =
@@ -287,17 +277,9 @@ export async function loadStudentAssessmentData() {
           : historyTitles.get(assessmentId) ?? "Assessment",
       studentRollNumber: account.rollNumber ?? "",
       answers,
-      score,
-      totalQuestions:
-        typeof attempt.totalQuestions === "number"
-          ? attempt.totalQuestions
-          : questions.length,
-      percentage:
-        typeof attempt.percentage === "number"
-          ? attempt.percentage
-          : questions.length
-            ? Math.round((score / questions.length) * 100)
-            : 0,
+      score: calculated.score,
+      totalQuestions: calculated.totalQuestions,
+      percentage: calculated.percentage,
       submittedAt:
         endedAt instanceof Date ? endedAt.toISOString() : String(endedAt ?? ""),
       reason,
@@ -491,11 +473,8 @@ export async function loadStudentAttemptReview(input: unknown) {
           ? { correctOption: question.correctOption }
           : {}),
       })),
-      score: typeof attempt.score === "number" ? attempt.score : null,
-      totalQuestions:
-        typeof attempt.totalQuestions === "number"
-          ? attempt.totalQuestions
-          : storedQuestions.length,
+      score: calculateAssessmentScore(storedQuestions, answers).score,
+      totalQuestions: storedQuestions.length,
     },
   };
 }
@@ -812,18 +791,7 @@ export async function finishStudentAssessment(input: unknown) {
   ) {
     return { error: "Submit the assessment from the final question." };
   }
-  const score = questions.reduce(
-    (total, question) =>
-      total +
-      (typeof question.correctOption === "number" &&
-      parsed.data.answers[String(question.id)] === question.correctOption
-        ? 1
-        : 0),
-    0,
-  );
-  const percentage = questions.length
-    ? Math.round((score / questions.length) * 100)
-    : 0;
+  const calculated = calculateAssessmentScore(questions, parsed.data.answers);
   const result = await attempts.updateOne(
     filter,
     {
@@ -831,9 +799,9 @@ export async function finishStudentAssessment(input: unknown) {
         status,
         endReason: parsed.data.reason,
         assessmentTitle: String(assessment?.title ?? attempt.assessmentTitle ?? "Assessment"),
-        score,
+        score: calculated.score,
         totalQuestions: questions.length,
-        percentage,
+        percentage: calculated.percentage,
         remainingSeconds,
         answers: parsed.data.answers,
         questionIndex: parsed.data.questionIndex,
@@ -847,9 +815,9 @@ export async function finishStudentAssessment(input: unknown) {
   }
   return {
     error: null,
-    score,
+    score: calculated.score,
     totalQuestions: questions.length,
-    percentage,
+    percentage: calculated.percentage,
     showAnswers:
       attempt.showAnswers === true ||
       (attempt.showAnswers === undefined && assessment?.showAnswers === true),

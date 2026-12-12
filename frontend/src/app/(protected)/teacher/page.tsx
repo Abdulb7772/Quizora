@@ -21,7 +21,18 @@ import {
   saveTeacherAttendance,
 } from "./attendance/actions";
 
-type AttendanceStatus = "present" | "absent";
+type AttendanceStatus = "present" | "absent" | "leave";
+const attendanceStatusLabels: Record<AttendanceStatus, string> = {
+  present: "Present",
+  absent: "Absent",
+  leave: "On leave",
+};
+const attendanceStatusClasses: Record<AttendanceStatus, string> = {
+  present: "font-semibold text-emerald-200",
+  absent: "font-semibold text-rose-200",
+  leave: "font-semibold text-amber-200",
+};
+
 type AttendanceStudent = {
   studentId: string;
   name: string;
@@ -379,7 +390,7 @@ export default function TeacherDashboardPage() {
       return status ? [{ studentId: student.studentId, status }] : [];
     });
     if (records.length !== attendanceStudents.length) {
-      setAttendanceError("Mark every student present or absent before saving attendance.");
+      setAttendanceError("Choose Present, Absent, or On leave for every student before saving.");
       return;
     }
 
@@ -464,7 +475,7 @@ export default function TeacherDashboardPage() {
             </p>
             <h2 className="mt-1 text-xl font-semibold text-white">Daily attendance</h2>
             <p className="mt-1 text-sm text-slate-400">
-              Mark every student present or absent. Attendance can be edited for one hour after saving.
+              Mark every student present, absent, or on leave. Attendance can be edited for one hour after saving.
             </p>
           </div>
           <div className="flex flex-wrap items-end gap-3">
@@ -502,49 +513,55 @@ export default function TeacherDashboardPage() {
         ) : attendanceStudents.length ? (
           <>
             <div className="mt-5 overflow-x-auto rounded-xl border border-white/10">
-              <table className="w-full min-w-[560px] text-left text-sm">
+              <table className="w-full min-w-[320px] text-left text-sm">
                 <thead className="bg-slate-950/40 text-xs uppercase tracking-wider text-slate-400">
                   <tr>
                     <th className="px-4 py-3">Student</th>
-                    <th className="px-4 py-3">Roll number</th>
                     <th className="px-4 py-3">Attendance</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/10">
-                  {attendanceStudents.map((student) => (
-                    <tr key={student.studentId}>
-                      <td className="px-4 py-3 font-medium text-white">{student.name}</td>
-                      <td className="px-4 py-3 font-mono text-cyan-100">{student.rollNumber}</td>
-                      <td className="px-4 py-3">
-                        {savedAttendance &&
-                        Date.parse(savedAttendance.editUntil) <= attendanceClock ? (
-                          <span className={savedAttendance.records.find((record) => record.studentId === student.studentId)?.status === "present" ? "font-semibold text-emerald-200" : "font-semibold text-rose-200"}>
-                            {savedAttendance.records.find((record) => record.studentId === student.studentId)?.status === "present" ? "Present" : "Absent"}
-                          </span>
-                        ) : (
-                          <div className="flex gap-4">
-                            {(["present", "absent"] as const).map((status) => (
-                              <label className="inline-flex items-center gap-2 text-slate-300" key={status}>
-                                <input
-                                  checked={attendanceStatuses[student.studentId] === status}
-                                  className="accent-cyan-300"
-                                  name={`attendance-${student.studentId}`}
-                                  onChange={() =>
-                                    setAttendanceStatuses((current) => ({
-                                      ...current,
-                                      [student.studentId]: status,
-                                    }))
-                                  }
-                                  type="radio"
-                                />
-                                {status === "present" ? "Present" : "Absent"}
-                              </label>
-                            ))}
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {attendanceStudents.map((student) => {
+                    const savedStatus = savedAttendance?.records.find(
+                      (record) => record.studentId === student.studentId,
+                    )?.status;
+                    const locked = Boolean(
+                      savedAttendance &&
+                        Date.parse(savedAttendance.editUntil) <= attendanceClock,
+                    );
+                    return (
+                      <tr key={student.studentId}>
+                        <td className="px-4 py-3 font-medium text-white">{student.name}</td>
+                        <td className="px-4 py-3">
+                          {locked ? (
+                            <span className={savedStatus ? attendanceStatusClasses[savedStatus] : "text-slate-400"}>
+                              {savedStatus ? attendanceStatusLabels[savedStatus] : "Not marked"}
+                            </span>
+                          ) : (
+                            <div className="flex flex-wrap gap-x-4 gap-y-2">
+                              {(["present", "absent", "leave"] as const).map((status) => (
+                                <label className="inline-flex items-center gap-2 text-slate-300" key={status}>
+                                  <input
+                                    checked={attendanceStatuses[student.studentId] === status}
+                                    className="accent-cyan-300"
+                                    name={`attendance-${student.studentId}`}
+                                    onChange={() =>
+                                      setAttendanceStatuses((current) => ({
+                                        ...current,
+                                        [student.studentId]: status,
+                                      }))
+                                    }
+                                    type="radio"
+                                  />
+                                  {attendanceStatusLabels[status]}
+                                </label>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

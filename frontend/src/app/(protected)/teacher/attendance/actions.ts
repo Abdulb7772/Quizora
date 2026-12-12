@@ -98,7 +98,12 @@ export async function loadTeacherAttendance(input: unknown) {
                 studentId: String(record.studentId),
                 name: String(record.name),
                 rollNumber: String(record.rollNumber ?? ""),
-                status: record.status === "present" ? "present" as const : "absent" as const,
+              status:
+                record.status === "present"
+                  ? "present" as const
+                  : record.status === "leave"
+                    ? "leave" as const
+                    : "absent" as const,
               }))
             : [],
           editUntil: new Date(
@@ -117,7 +122,7 @@ export async function saveTeacherAttendance(input: unknown) {
     date: dateSchema,
     records: z.array(z.object({
       studentId: z.string().regex(/^[a-f\d]{24}$/i),
-      status: z.enum(["present", "absent"]),
+      status: z.enum(["present", "absent", "leave"]),
     })).min(1).max(1000),
   }).safeParse(input);
   if (!parsed.success) {
@@ -261,7 +266,12 @@ export async function loadTeacherAttendanceHistory() {
             studentId: String(student.studentId),
             name: String(student.name),
             rollNumber: String(student.rollNumber ?? ""),
-            status: student.status === "present" ? "present" as const : "absent" as const,
+        status:
+          student.status === "present"
+            ? "present" as const
+            : student.status === "leave"
+              ? "leave" as const
+              : "absent" as const,
           }))
         : [],
     })),

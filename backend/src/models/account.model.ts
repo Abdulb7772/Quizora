@@ -15,6 +15,7 @@ export type AccountRecord = Pick<
   | "rollNumber"
   | "classId"
   | "subjects"
+  | "isClassTeacher"
   | "profileImageUrl"
 > & {
   lastLoginAt?: Date;
@@ -33,6 +34,7 @@ export type NewAccount = Pick<
   | "rollNumber"
   | "classId"
   | "subjects"
+  | "isClassTeacher"
   | "profileImageUrl"
 > & {
   isActive: boolean;
@@ -219,6 +221,9 @@ export class AccountModel {
       ...(account.rollNumber ? { rollNumber: account.rollNumber } : {}),
       ...(account.classId ? { classId: account.classId } : {}),
       ...(account.subjects ? { subjects: account.subjects } : {}),
+      ...(account.isClassTeacher !== undefined
+        ? { isClassTeacher: account.isClassTeacher }
+        : {}),
       ...(account.profileImageUrl ? { profileImageUrl: account.profileImageUrl } : {}),
     };
   }
@@ -292,6 +297,7 @@ export class AccountModel {
       passwordHash?: string;
       classId?: string;
       subjects?: string[];
+      isClassTeacher?: boolean;
     },
     scopeSchoolId?: string,
     expectedRole?: Exclude<AccountRecord["role"], "super_admin">,
@@ -314,8 +320,14 @@ export class AccountModel {
           schoolId: account.schoolId,
           ...(account.classId !== undefined ? { classId: account.classId } : {}),
           ...(account.subjects !== undefined ? { subjects: account.subjects } : {}),
+          ...(account.isClassTeacher !== undefined
+            ? { isClassTeacher: account.isClassTeacher }
+            : {}),
           ...(account.passwordHash ? { passwordHash: account.passwordHash } : {}),
         },
+        ...(account.role !== "teacher"
+          ? { $unset: { isClassTeacher: "" } }
+          : {}),
       },
       {
         returnDocument: "after",

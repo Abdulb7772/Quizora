@@ -18,7 +18,7 @@ type SchoolAttendanceRecord = {
     studentId: string;
     name: string;
     rollNumber: string;
-    status: "present" | "absent";
+    status: "present" | "absent" | "leave";
   }>;
 };
 
@@ -57,7 +57,7 @@ export default function SchoolAdminAttendancePage() {
       </p>
       <h1 className="mt-2 text-3xl font-semibold text-white">Attendance reports</h1>
       <p className="mt-2 text-slate-400">
-        Class summaries and each student’s attendance percentage across saved attendance days.
+        Class summaries and each student’s attendance percentage. Days marked on leave are excluded.
       </p>
       <div className="mt-6 flex flex-wrap items-center gap-3">
         <select
@@ -123,8 +123,14 @@ export default function SchoolAdminAttendancePage() {
                           <span className="block truncate text-sm font-medium text-white">{student.name}</span>
                           <span className="font-mono text-xs text-slate-400">{student.rollNumber}</span>
                         </span>
-                        <span className={student.status === "present" ? "text-xs font-semibold text-emerald-200" : "text-xs font-semibold text-rose-200"}>
-                          {student.status === "present" ? "Present" : "Absent"}
+                        <span className={`text-xs font-semibold ${
+                          student.status === "present"
+                            ? "text-emerald-200"
+                            : student.status === "leave"
+                              ? "text-amber-200"
+                              : "text-rose-200"
+                        }`}>
+                          {student.status === "leave" ? "On leave" : student.status === "present" ? "Present" : "Absent"}
                         </span>
                       </div>
                     ))}

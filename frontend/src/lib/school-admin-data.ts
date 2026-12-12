@@ -12,6 +12,7 @@ export type SchoolTeacher = {
   email: string;
   classId: string;
   subjects: string[];
+  isClassTeacher?: boolean;
   portalPassword?: string;
 };
 

@@ -55,7 +55,12 @@ export async function loadSchoolAdminAttendanceReport() {
               studentId: String(record.studentId),
               name: String(record.name ?? ""),
               rollNumber: String(record.rollNumber ?? ""),
-              status: record.status === "present" ? "present" as const : "absent" as const,
+              status:
+                record.status === "present"
+                  ? "present" as const
+                  : record.status === "leave"
+                    ? "leave" as const
+                    : "absent" as const,
             }))
           : [],
       };
@@ -64,7 +69,13 @@ export async function loadSchoolAdminAttendanceReport() {
       const classAttendance = attendanceByClass.get(classGroup.id) ?? [];
       const statsByStudent = new Map<
         string,
-        { name: string; rollNumber: string; presentDays: number; totalDays: number }
+        {
+          name: string;
+          rollNumber: string;
+          presentDays: number;
+          totalDays: number;
+          leaveDays: number;
+        }
       >();
       for (const student of activeStudents.filter((item) => item.classId === classGroup.id)) {
         statsByStudent.set(student._id.toString(), {
@@ -72,11 +83,13 @@ export async function loadSchoolAdminAttendanceReport() {
           rollNumber: student.rollNumber ?? "",
           presentDays: 0,
           totalDays: 0,
+          leaveDays: 0,
         });
       }
 
       let presentCount = 0;
       let absentCount = 0;
+      let leaveCount = 0;
       for (const attendance of classAttendance) {
         if (!Array.isArray(attendance.records)) continue;
         for (const record of attendance.records as Array<Record<string, unknown>>) {
@@ -86,12 +99,17 @@ export async function loadSchoolAdminAttendanceReport() {
             rollNumber: String(record.rollNumber ?? ""),
             presentDays: 0,
             totalDays: 0,
+            leaveDays: 0,
           };
-          stats.totalDays += 1;
-          if (record.status === "present") {
+          if (record.status === "leave") {
+            stats.leaveDays += 1;
+            leaveCount += 1;
+          } else if (record.status === "present") {
+            stats.totalDays += 1;
             stats.presentDays += 1;
             presentCount += 1;
           } else {
+            stats.totalDays += 1;
             absentCount += 1;
           }
           statsByStudent.set(studentId, stats);
@@ -105,6 +123,7 @@ export async function loadSchoolAdminAttendanceReport() {
         attendanceDays: classAttendance.length,
         presentCount,
         absentCount,
+        leaveCount,
         students: [...statsByStudent.entries()]
           .map(([studentId, stats]) => ({
             studentId,

@@ -4,6 +4,7 @@ import { auth } from "@/auth";
 import { AccountModel } from "@backend/models/account.model";
 import { SchoolAdminModel } from "@backend/models/school-admin.model";
 import { getDatabase } from "@/lib/db/mongodb";
+import { calculateAssessmentScore } from "@/lib/assessment-scoring";
 
 export async function loadSchoolAdminDashboardData() {
   const session = await auth();
@@ -15,7 +16,7 @@ export async function loadSchoolAdminDashboardData() {
   }
 
   const database = await getDatabase();
-  const [storedClasses, teachers, students, assessments, attempts] = await Promise.all([
+  const [storedClasses, teachers, students, assessments, attempts, questions] = await Promise.all([
     new SchoolAdminModel(database).list("classes", session.user.schoolId),
     new AccountModel(database).listBySchoolId(session.user.schoolId, "teacher"),
     new AccountModel(database).listBySchoolId(session.user.schoolId, "student"),
@@ -28,27 +29,44 @@ export async function loadSchoolAdminDashboardData() {
       schoolId: session.user.schoolId,
       status: { $in: ["completed", "interrupted", "expired", "closed"] },
     }, {
-      projection: { assessmentId: 1, score: 1, totalQuestions: 1, percentage: 1 },
+      projection: { assessmentId: 1, answers: 1 },
+    }).toArray(),
+    database.collection<{
+      id: string;
+      assessmentId: string;
+      correctOption?: number;
+    }>("teacher_mcqs").find({
+      schoolId: session.user.schoolId,
+    }, {
+      projection: { id: 1, assessmentId: 1, correctOption: 1 },
     }).toArray(),
   ]);
   const assessmentById = new Map(
     assessments.map((assessment) => [String(assessment.id), assessment]),
   );
   const scoreEntries = new Map<string, number[]>();
+  const questionsByAssessment = new Map<string, typeof questions>();
+  for (const question of questions) {
+    const assessmentId = String(question.assessmentId);
+    questionsByAssessment.set(assessmentId, [
+      ...(questionsByAssessment.get(assessmentId) ?? []),
+      question,
+    ]);
+  }
   for (const attempt of attempts) {
-    const assessment = assessmentById.get(String(attempt.assessmentId));
+    const assessmentId = String(attempt.assessmentId);
+    const assessment = assessmentById.get(assessmentId);
     if (!assessment) continue;
-    const percentage =
-      typeof attempt.percentage === "number"
-        ? attempt.percentage
-        : typeof attempt.score === "number" &&
-            typeof attempt.totalQuestions === "number" &&
-            attempt.totalQuestions > 0
-          ? Math.round((attempt.score / attempt.totalQuestions) * 100)
-          : null;
-    if (percentage === null) continue;
+    const calculated = calculateAssessmentScore(
+      questionsByAssessment.get(assessmentId) ?? [],
+      attempt.answers,
+    );
+    if (!calculated.totalQuestions) continue;
     const key = `${String(assessment.classId)}:${String(assessment.subject)}`;
-    scoreEntries.set(key, [...(scoreEntries.get(key) ?? []), percentage]);
+    scoreEntries.set(key, [
+      ...(scoreEntries.get(key) ?? []),
+      calculated.percentage,
+    ]);
   }
 
   return {
