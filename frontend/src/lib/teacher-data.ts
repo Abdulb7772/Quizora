@@ -6,6 +6,7 @@ export type TeacherAssessment = {
   kind: "test" | "paper";
   showAnswers: boolean;
   durationMinutes: number;
+  marksPerQuestion?: number;
   active?: boolean;
   attemptCount?: number;
   createdAt: string;
@@ -20,7 +21,6 @@ export type TeacherMcq = {
   scenarioText?: string;
   scenarioImageUrl?: string;
   correctOption?: number;
-  marks?: number;
 };
 
 export type StudentAttempt = {

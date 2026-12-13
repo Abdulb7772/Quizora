@@ -185,7 +185,8 @@ export default function TestsPage() {
                     <h3 className="font-semibold text-white">
                       {question.question}{" "}
                       <span className="text-xs font-normal text-cyan-200">
-                        ({question.marks ?? 1} {question.marks === 1 ? "mark" : "marks"})
+                        ({selectedAssessment.marksPerQuestion ?? 1}{" "}
+                        {selectedAssessment.marksPerQuestion === 1 ? "mark" : "marks"})
                       </span>
                     </h3>
                     <div className="mt-4 grid gap-2 sm:grid-cols-2">

@@ -23,7 +23,7 @@ export async function loadSchoolAdminDashboardData() {
     database.collection("teacher_assessments").find({
       schoolId: session.user.schoolId,
     }, {
-      projection: { id: 1, classId: 1, subject: 1 },
+      projection: { id: 1, classId: 1, subject: 1, marksPerQuestion: 1 },
     }).toArray(),
     database.collection("teacher_assessment_attempts").find({
       schoolId: session.user.schoolId,
@@ -35,11 +35,10 @@ export async function loadSchoolAdminDashboardData() {
       id: string;
       assessmentId: string;
       correctOption?: number;
-      marks?: number;
     }>("teacher_mcqs").find({
       schoolId: session.user.schoolId,
     }, {
-      projection: { id: 1, assessmentId: 1, correctOption: 1, marks: 1 },
+      projection: { id: 1, assessmentId: 1, correctOption: 1 },
     }).toArray(),
   ]);
   const assessmentById = new Map(
@@ -61,6 +60,9 @@ export async function loadSchoolAdminDashboardData() {
     const calculated = calculateAssessmentScore(
       questionsByAssessment.get(assessmentId) ?? [],
       attempt.answers,
+      typeof assessment.marksPerQuestion === "number"
+        ? assessment.marksPerQuestion
+        : 1,
     );
     if (!calculated.totalQuestions) continue;
     const key = `${String(assessment.classId)}:${String(assessment.subject)}`;

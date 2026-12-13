@@ -38,6 +38,7 @@ type StudentAttemptReview = {
   score: number | null;
   totalQuestions: number;
   totalMarks: number;
+  marksPerQuestion: number;
 };
 type StudentLocation = {
   latitude: number;
@@ -202,7 +203,8 @@ export default function StudentTestsPage() {
             score: localAttempt.score,
             totalQuestions: localAttempt.totalQuestions ?? questions.length,
             totalMarks: localAttempt.totalMarks ??
-              questions.reduce((sum, question) => sum + (question.marks ?? 1), 0),
+              questions.length * (assessment?.marksPerQuestion ?? 1),
+            marksPerQuestion: assessment?.marksPerQuestion ?? 1,
           });
           return;
         }
@@ -265,7 +267,11 @@ export default function StudentTestsPage() {
     }
 
     const assessmentMcqs = mcqs.filter((mcq) => mcq.assessmentId === assessment.id);
-    const locallyCalculated = calculateAssessmentScore(assessmentMcqs, finalAnswers);
+    const locallyCalculated = calculateAssessmentScore(
+      assessmentMcqs,
+      finalAnswers,
+      assessment.marksPerQuestion ?? 1,
+    );
     const correct =
       "score" in finishResult && typeof finishResult.score === "number"
         ? finishResult.score
@@ -689,7 +695,7 @@ export default function StudentTestsPage() {
             <h1 className="mt-5 text-xl font-semibold text-white">
               {currentMcq.question}{" "}
               <span className="text-sm font-normal text-cyan-200">
-                ({currentMcq.marks ?? 1} {currentMcq.marks === 1 ? "mark" : "marks"})
+                ({activeAssessment.marksPerQuestion ?? 1} {activeAssessment.marksPerQuestion === 1 ? "mark" : "marks"})
               </span>
             </h1>
             <div className="mt-6 space-y-3">
@@ -895,7 +901,8 @@ export default function StudentTestsPage() {
               <h2 className="mt-4 text-lg font-semibold text-white">
                 {question.question}{" "}
                 <span className="text-sm font-normal text-cyan-200">
-                  ({question.marks ?? 1} {question.marks === 1 ? "mark" : "marks"})
+                  ({attemptReview?.marksPerQuestion ?? 1}{" "}
+                  {attemptReview?.marksPerQuestion === 1 ? "mark" : "marks"})
                 </span>
               </h2>
               <div className="mt-5 space-y-3">

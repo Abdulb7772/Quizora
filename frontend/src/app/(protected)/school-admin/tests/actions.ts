@@ -100,7 +100,13 @@ export async function loadSchoolAdminAssessmentData() {
           attempt.answers && typeof attempt.answers === "object"
             ? attempt.answers as Record<string, unknown>
             : {};
-        const calculated = calculateAssessmentScore(assessmentQuestions, answers);
+        const calculated = calculateAssessmentScore(
+          assessmentQuestions,
+          answers,
+          typeof assessment.marksPerQuestion === "number"
+            ? assessment.marksPerQuestion
+            : 1,
+        );
         const score = calculated.score;
         const total = calculated.totalMarks;
         const submittedDate = attempt.endedAt ?? attempt.updatedAt ?? attempt.startedAt;
@@ -132,6 +138,10 @@ export async function loadSchoolAdminAssessmentData() {
           typeof assessment.durationMinutes === "number"
             ? assessment.durationMinutes
             : 45,
+        marksPerQuestion:
+          typeof assessment.marksPerQuestion === "number"
+            ? assessment.marksPerQuestion
+            : 1,
         active: Boolean(assessment.active),
         createdAt: String(assessment.createdAt ?? ""),
         questions: assessmentQuestions.map((question) => ({
@@ -150,7 +160,6 @@ export async function loadSchoolAdminAssessmentData() {
             typeof question.correctOption === "number"
               ? question.correctOption
               : null,
-          marks: typeof question.marks === "number" ? question.marks : 1,
         })),
         attempts: scoreAttempts,
       };

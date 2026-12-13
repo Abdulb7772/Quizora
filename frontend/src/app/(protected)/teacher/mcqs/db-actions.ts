@@ -18,14 +18,6 @@ const mcqSchema = z.object({
   scenarioText: z.string().trim().max(10000).optional(),
   scenarioImageUrl: z.string().url().optional(),
   correctOption: z.number().int().min(0).max(3).optional(),
-  marks: z.number()
-    .positive()
-    .max(1000)
-    .refine(
-      (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8,
-      "Marks can have up to two decimal places.",
-    )
-    .optional(),
 }).superRefine((mcq, context) => {
   if (mcq.scenarioId && !mcq.scenarioText && !mcq.scenarioImageUrl) {
     context.addIssue({
@@ -137,13 +129,13 @@ export async function saveTeacherMcqs(input: unknown) {
         update: {
           $set: {
             ...mcq,
-            marks: mcq.marks ?? 1,
             schoolId: session.user.schoolId,
             teacherId: session.user.id,
             updatedAt: now,
           },
           $setOnInsert: { createdAt: now },
           $unset: {
+            marks: "",
             ...(!mcq.scenarioId
               ? {
                   scenarioId: "",
@@ -261,7 +253,6 @@ export async function loadTeacherMcqs() {
         : {}),
       correctOption:
         typeof mcq.correctOption === "number" ? mcq.correctOption : undefined,
-      marks: typeof mcq.marks === "number" ? mcq.marks : 1,
     })),
   };
 }

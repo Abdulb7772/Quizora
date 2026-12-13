@@ -23,6 +23,9 @@ const assessmentSchema = z.object({
   kind: z.enum(["test", "paper"]),
   showAnswers: z.boolean(),
   durationMinutes: z.number().int().min(1).max(180),
+  marksPerQuestion: z.number().positive().max(1000)
+    .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8)
+    .default(1),
   active: z.boolean().optional(),
   createdAt: z.string(),
 });
@@ -263,6 +266,10 @@ export async function loadTeacherAssessments() {
         typeof assessment.durationMinutes === "number"
           ? assessment.durationMinutes
           : 45,
+      marksPerQuestion:
+        typeof assessment?.marksPerQuestion === "number"
+          ? assessment.marksPerQuestion
+          : 1,
       active: Boolean(assessment.active),
       attemptCount: attemptsByAssessment.get(String(assessment.id)) ?? 0,
       createdAt: String(assessment.createdAt),
@@ -354,13 +361,12 @@ export async function endTeacherAssessment(input: unknown) {
   const questions = await database.collection<{
     id: string;
     correctOption?: number;
-    marks?: number;
   }>("teacher_mcqs").find(
     {
       schoolId: session.user.schoolId,
       assessmentId: parsed.data.assessmentId,
     },
-    { projection: { id: 1, correctOption: 1, marks: 1 } },
+    { projection: { id: 1, correctOption: 1 } },
   ).toArray();
   const activeAttempts = await attempts.find({
     schoolId: session.user.schoolId,
@@ -368,7 +374,13 @@ export async function endTeacherAssessment(input: unknown) {
     status: "in_progress",
   }).toArray();
   for (const attempt of activeAttempts) {
-    const result = calculateAssessmentScore(questions, attempt.answers);
+    const result = calculateAssessmentScore(
+      questions,
+      attempt.answers,
+      typeof assessment?.marksPerQuestion === "number"
+        ? assessment.marksPerQuestion
+        : 1,
+    );
     await attempts.updateOne(
       { _id: attempt._id, status: "in_progress" },
       {
@@ -525,13 +537,12 @@ export async function loadTeacherLiveAttempts(input: unknown) {
   const questions = await database.collection<{
     id: string;
     correctOption?: number;
-    marks?: number;
   }>("teacher_mcqs").find(
     {
       schoolId: session.user.schoolId,
       assessmentId: parsed.data.assessmentId,
     },
-    { projection: { id: 1, correctOption: 1, marks: 1 } },
+    { projection: { id: 1, correctOption: 1 } },
   ).toArray();
   return {
     error: null,
@@ -539,7 +550,13 @@ export async function loadTeacherLiveAttempts(input: unknown) {
       const student = studentsById.get(String(attempt.studentId));
       if (!student) return [];
       const location = locationByAttemptId.get(String(attempt._id)) ?? null;
-      const calculated = calculateAssessmentScore(questions, attempt.answers);
+      const calculated = calculateAssessmentScore(
+        questions,
+        attempt.answers,
+        typeof assessment?.marksPerQuestion === "number"
+          ? assessment.marksPerQuestion
+          : 1,
+      );
       const isFinished = attempt.status !== "in_progress";
       return [{
         id: String(attempt._id),
@@ -642,13 +659,12 @@ export async function loadTeacherScoreReport(input: unknown) {
   const questions = await database.collection<{
     id: string;
     correctOption?: number;
-    marks?: number;
   }>("teacher_mcqs").find(
     {
       schoolId: session.user.schoolId,
       assessmentId: parsed.data.assessmentId,
     },
-    { projection: { id: 1, correctOption: 1, marks: 1 } },
+    { projection: { id: 1, correctOption: 1 } },
   ).toArray();
   const totalAttemptsByStudent = new Map<string, number>();
   for (const attempt of attempts) {
@@ -690,7 +706,13 @@ export async function loadTeacherScoreReport(input: unknown) {
 
     const student = studentsById.get(studentId);
     if (!student) continue;
-    const calculated = calculateAssessmentScore(questions, attempt.answers);
+    const calculated = calculateAssessmentScore(
+      questions,
+      attempt.answers,
+      typeof assessment.marksPerQuestion === "number"
+        ? assessment.marksPerQuestion
+        : 1,
+    );
     reportRows.push({
       id: String(attempt._id),
       studentId,
@@ -902,12 +924,17 @@ export async function suspendTeacherAssessmentAttempt(input: unknown) {
   const questions = await database.collection<{
     id: string;
     correctOption?: number;
-    marks?: number;
   }>("teacher_mcqs").find(
     { schoolId: session.user.schoolId, assessmentId: attempt.assessmentId },
-    { projection: { id: 1, correctOption: 1, marks: 1 } },
+    { projection: { id: 1, correctOption: 1 } },
   ).toArray();
-  const score = calculateAssessmentScore(questions, attempt.answers);
+  const score = calculateAssessmentScore(
+    questions,
+    attempt.answers,
+    typeof assessment?.marksPerQuestion === "number"
+      ? assessment.marksPerQuestion
+      : 1,
+  );
   const now = new Date();
   const startedAt = attempt.startedAt instanceof Date
     ? attempt.startedAt

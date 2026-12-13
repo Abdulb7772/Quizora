@@ -217,6 +217,14 @@ export async function loadStudentAssessmentData() {
       assessment.showAnswers === true,
     ]),
   );
+  const historyMarksPerQuestion = new Map(
+    historyAssessments.map((assessment) => [
+      String(assessment.id),
+      typeof assessment.marksPerQuestion === "number"
+        ? assessment.marksPerQuestion
+        : 1,
+    ]),
+  );
   const historyMcqs = historyAssessmentIds.length
     ? await database.collection("teacher_mcqs").find({
         schoolId: account.schoolId,
@@ -254,7 +262,11 @@ export async function loadStudentAssessmentData() {
         ? (attempt.answers as Record<string, number>)
         : {};
     const questions = historyQuestionsByAssessment.get(assessmentId) ?? [];
-    const calculated = calculateAssessmentScore(questions, answers);
+    const calculated = calculateAssessmentScore(
+      questions,
+      answers,
+      historyMarksPerQuestion.get(assessmentId) ?? 1,
+    );
     const endedAt = attempt.endedAt ?? attempt.updatedAt ?? attempt.startedAt;
     const status = String(attempt.status);
     const reason =
@@ -334,6 +346,10 @@ export async function loadStudentAssessmentData() {
         typeof assessment.durationMinutes === "number"
           ? assessment.durationMinutes
           : 45,
+      marksPerQuestion:
+        typeof assessment.marksPerQuestion === "number"
+          ? assessment.marksPerQuestion
+          : 1,
       active: true,
       createdAt: String(assessment.createdAt),
     })),
@@ -349,7 +365,6 @@ export async function loadStudentAssessmentData() {
       ...(typeof mcq.scenarioImageUrl === "string"
         ? { scenarioImageUrl: mcq.scenarioImageUrl }
         : {}),
-      marks: typeof mcq.marks === "number" ? mcq.marks : 1,
     })),
     attempts: summarizedAttempts,
   };
@@ -403,7 +418,6 @@ export async function loadStudentAttemptReview(input: unknown) {
     scenarioText?: string;
     scenarioImageUrl?: string;
     correctOption?: number;
-    marks?: number;
   }>("teacher_mcqs").find({
     schoolId: session.user.schoolId,
     assessmentId: String(attempt.assessmentId),
@@ -450,7 +464,15 @@ export async function loadStudentAttemptReview(input: unknown) {
     !Array.isArray(attempt.answers)
       ? attempt.answers as Record<string, number>
       : {};
-  const calculated = calculateAssessmentScore(storedQuestions, answers);
+  const marksPerQuestion =
+    typeof assessment.marksPerQuestion === "number"
+      ? assessment.marksPerQuestion
+      : 1;
+  const calculated = calculateAssessmentScore(
+    storedQuestions,
+    answers,
+    marksPerQuestion,
+  );
 
   return {
     error: null,
@@ -476,11 +498,11 @@ export async function loadStudentAttemptReview(input: unknown) {
         ...(typeof question.correctOption === "number"
           ? { correctOption: question.correctOption }
           : {}),
-        marks: typeof question.marks === "number" ? question.marks : 1,
       })),
       score: calculated.score,
       totalQuestions: calculated.totalQuestions,
       totalMarks: calculated.totalMarks,
+      marksPerQuestion,
     },
   };
 }
@@ -789,7 +811,7 @@ export async function finishStudentAssessment(input: unknown) {
       schoolId: session.user.schoolId,
       assessmentId: parsed.data.assessmentId,
     },
-    { projection: { id: 1, correctOption: 1, marks: 1 } },
+    { projection: { id: 1, correctOption: 1 } },
   ).toArray();
   if (
     parsed.data.reason === "completed" &&
@@ -797,7 +819,15 @@ export async function finishStudentAssessment(input: unknown) {
   ) {
     return { error: "Submit the assessment from the final question." };
   }
-  const calculated = calculateAssessmentScore(questions, parsed.data.answers);
+  const marksPerQuestion =
+    typeof assessment?.marksPerQuestion === "number"
+      ? assessment.marksPerQuestion
+      : 1;
+  const calculated = calculateAssessmentScore(
+    questions,
+    parsed.data.answers,
+    marksPerQuestion,
+  );
   const result = await attempts.updateOne(
     filter,
     {

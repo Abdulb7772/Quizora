@@ -23,7 +23,7 @@ import type { TeacherAssessment, TeacherMcq } from "@/lib/teacher-data";
 import { textField } from "@/lib/validation";
 
 const optionLabels = ["A", "B", "C", "D"];
-const importFields = ["QUESTION", "OPTION A", "OPTION B", "OPTION C", "OPTION D", "MARKS (optional)"];
+const importFields = ["QUESTION", "OPTION A", "OPTION B", "OPTION C", "OPTION D"];
 
 const mcqSchema = Yup.object({
   question: textField("Question", 2000, 5),
@@ -41,17 +41,6 @@ const mcqSchema = Yup.object({
         .filter(Boolean);
       return new Set(cleaned).size === cleaned.length;
     }),
-  marks: Yup.number()
-    .typeError("Marks must be a number.")
-    .min(0.01, "Marks must be greater than zero.")
-    .max(1000, "Marks cannot exceed 1000.")
-    .test(
-      "decimal-places",
-      "Marks can have up to two decimal places.",
-      (value) =>
-        value === undefined ||
-        Math.abs(value * 100 - Math.round(value * 100)) < 1e-8,
-    ),
 });
 
 const bulkSchema = Yup.object({
@@ -60,7 +49,7 @@ const bulkSchema = Yup.object({
     .required("Paste at least one MCQ line.")
     .test(
       "rows",
-      "Use one MCQ per line: Question | Option A | Option B | Option C | Option D | Marks (optional)",
+      "Use one MCQ per line: Question | Option A | Option B | Option C | Option D",
       (value) => {
         const rows = (value ?? "")
           .split(/\r?\n/)
@@ -70,14 +59,7 @@ const bulkSchema = Yup.object({
           rows.length > 0 &&
           rows.every((row) => {
             const parts = row.split("|").map((part) => part.trim());
-            return (
-              (parts.length === 5 || parts.length === 6) &&
-              parts.slice(0, 5).every(Boolean) &&
-              (parts.length === 5 ||
-                (/^\d+(?:\.\d{1,2})?$/.test(parts[5]) &&
-                  Number(parts[5]) > 0 &&
-                  Number(parts[5]) <= 1000))
-            );
+            return parts.length === 5 && parts.every(Boolean);
           })
         );
       },
@@ -87,7 +69,6 @@ const bulkSchema = Yup.object({
 type McqFormValues = {
   question: string;
   options: string[];
-  marks: number;
 };
 
 type ScenarioFormValues = {
@@ -100,7 +81,6 @@ type ScenarioFormValues = {
 const emptyMcq: McqFormValues = {
   question: "",
   options: ["", "", "", ""],
-  marks: 1,
 };
 const emptyScenario: ScenarioFormValues = {
   enabled: false,
@@ -112,7 +92,6 @@ const emptyScenario: ScenarioFormValues = {
 type ImportedMcq = {
   question: string;
   options: string[];
-  marks: number;
 };
 
 function parseImportedMcqs(text: string): ImportedMcq[] {
@@ -134,12 +113,7 @@ function parseImportedMcqs(text: string): ImportedMcq[] {
     const marksPattern = /\*{0,2}\s*MARKS\s*:\s*\*{0,2}\s*/gi;
     const marksMatches = [...block.matchAll(marksPattern)];
     const marksMatch = marksMatches[marksMatches.length - 1];
-
-    const firstFieldIndex = Math.min(
-      optionMatches[0].index ?? block.length,
-      marksMatch?.index ?? block.length,
-    );
-    const question = block.slice(0, firstFieldIndex).replace(/\s+/g, " ").trim();
+    const question = block.slice(0, optionMatches[0].index ?? 0).replace(/\s+/g, " ").trim();
     const options = optionMatches.slice(0, 4).map((match, optionIndex) => {
       const start = (match.index ?? 0) + match[0].length;
       const end = Math.min(
@@ -148,17 +122,7 @@ function parseImportedMcqs(text: string): ImportedMcq[] {
       );
       return block.slice(start, end).replace(/\s+/g, " ").trim();
     });
-    const marksText = marksMatch
-      ? block.slice((marksMatch.index ?? 0) + marksMatch[0].length).trim()
-      : "1";
-    if (
-      !/^\d+(?:\.\d{1,2})?$/.test(marksText) ||
-      Number(marksText) <= 0 ||
-      Number(marksText) > 1000
-    ) {
-      throw new Error("Each MARKS value must be greater than zero and at most 1000, with up to two decimal places.");
-    }
-    parsed.push({ question, options, marks: Number(marksText) });
+    parsed.push({ question, options });
   }
 
   if (
@@ -267,7 +231,6 @@ export default function UploadedMcqsPage() {
             options: isEditedQuestion
               ? values.options.map((option) => option.trim())
               : item.options,
-            marks: isEditedQuestion ? values.marks : (item.marks ?? 1),
             ...(item.correctOption !== undefined
               ? { correctOption: item.correctOption }
               : {}),
@@ -281,7 +244,6 @@ export default function UploadedMcqsPage() {
             assessmentId: selectedAssessment.id,
             question: values.question.trim(),
             options: values.options.map((option) => option.trim()),
-            marks: values.marks,
             ...(scenario.enabled ? scenarioFields() : {}),
           },
         ];
@@ -317,12 +279,11 @@ export default function UploadedMcqsPage() {
 
     const rows = bulkText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const parsed = rows.map((row) => row.split("|").map((part) => part.trim()));
-    const added = parsed.map(([prompt, ...rowParts]) => ({
+    const added = parsed.map(([prompt, ...rowOptions]) => ({
       id: `mcq-${crypto.randomUUID()}`,
       assessmentId: selectedAssessment.id,
       question: prompt,
-      options: rowParts.slice(0, 4),
-      marks: rowParts[4] === undefined ? 1 : Number(rowParts[4]),
+      options: rowOptions,
       ...(scenario.enabled ? scenarioFields() : {}),
     }));
     const nextMcqs = [...mcqs, ...added];
@@ -343,7 +304,6 @@ export default function UploadedMcqsPage() {
     setMcqValues({
       question: mcq.question,
       options: [...mcq.options, "", "", "", ""].slice(0, 4),
-      marks: mcq.marks ?? 1,
     });
     setScenario(
       mcq.scenarioId
@@ -417,10 +377,9 @@ export default function UploadedMcqsPage() {
             ["OPTION B", "Paris"],
             ["OPTION C", "Berlin"],
             ["OPTION D", "Madrid"],
-            ["MARKS", "1"],
           ].map(([label, value]) => new Paragraph(`${label}: ${value}`)),
           new Paragraph(""),
-          new Paragraph("Copy the block above for each additional MCQ. Change MARKS if needed (default is 1). Save this Word file and upload it, or export it as a PDF before uploading. Add correct answers later from the Add answers page."),
+          new Paragraph("Copy the block above for each additional MCQ. Save this Word file and upload it, or export it as a PDF before uploading. Add correct answers later from the Add answers page."),
         ],
       }],
     });
@@ -552,7 +511,8 @@ export default function UploadedMcqsPage() {
               <h2 className="mt-1 text-xl font-semibold text-white">{selectedAssessment.title}</h2>
               <p className="mt-1 text-sm text-slate-400">
                 {selectedClass?.name} · {selectedAssessment.subject} · {assignedMcqs.length} MCQs ·{" "}
-                {assignedMcqs.reduce((sum, mcq) => sum + (mcq.marks ?? 1), 0)} marks
+                {selectedAssessment.marksPerQuestion ?? 1} marks each ·{" "}
+                {assignedMcqs.length * (selectedAssessment.marksPerQuestion ?? 1)} total marks
               </p>
               <section className="mt-5 rounded-xl border border-cyan-300/20 bg-cyan-300/[0.04] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -674,20 +634,6 @@ export default function UploadedMcqsPage() {
                     <ErrorMessage name="options">
                       {(message) => <span className="mt-2 block text-xs text-rose-300" role="alert">{message}</span>}
                     </ErrorMessage>
-                    <label className="mt-4 block max-w-xs text-sm font-medium text-slate-200">
-                      Marks for this MCQ
-                      <Field
-                        className="mt-2 h-11 w-full rounded-xl border border-white/10 bg-slate-950/40 px-4 text-white outline-none focus:border-cyan-300/60"
-                        min="0.01"
-                        max="1000"
-                        name="marks"
-                        step="0.01"
-                        type="number"
-                      />
-                      <ErrorMessage name="marks">
-                        {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
-                      </ErrorMessage>
-                    </label>
                     {status ? <p className="mt-4 rounded-xl border border-rose-300/20 bg-rose-300/10 px-4 py-3 text-sm text-rose-100" role="alert">{status}</p> : null}
                     <div className="mt-5 flex flex-wrap gap-3">
                       <button className="rounded-xl bg-cyan-300 px-5 py-3 text-sm font-semibold text-slate-950 hover:bg-cyan-200 disabled:opacity-60" disabled={isSubmitting} type="submit">{editingMcqId ? "Update MCQ" : `Add MCQ to ${selectedAssessment.kind}`}</button>
@@ -704,8 +650,8 @@ export default function UploadedMcqsPage() {
                 {({ isSubmitting, status }) => (
                   <Form className="mt-6 border-t border-white/10 pt-5" noValidate>
                     <h3 className="font-semibold text-white">Add multiple MCQs at once</h3>
-                    <p className="mt-1 text-xs leading-5 text-slate-400">One per line: Question | Option A | Option B | Option C | Option D | Marks (optional; defaults to 1)</p>
-                    <Field as="textarea" className="mt-3 min-h-32 w-full rounded-xl border border-white/10 bg-slate-950/40 px-4 py-3 font-mono text-sm text-white outline-none focus:border-cyan-300/60" name="bulkText" placeholder={"What is 2 + 2? | 3 | 4 | 5 | 6 | 2\nCapital of France? | Rome | Paris | Berlin | Madrid"} />
+                    <p className="mt-1 text-xs leading-5 text-slate-400">One per line: Question | Option A | Option B | Option C | Option D</p>
+                    <Field as="textarea" className="mt-3 min-h-32 w-full rounded-xl border border-white/10 bg-slate-950/40 px-4 py-3 font-mono text-sm text-white outline-none focus:border-cyan-300/60" name="bulkText" placeholder={"What is 2 + 2? | 3 | 4 | 5 | 6\nCapital of France? | Rome | Paris | Berlin | Madrid"} />
                     <ErrorMessage name="bulkText">
                       {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
                     </ErrorMessage>
@@ -758,10 +704,7 @@ export default function UploadedMcqsPage() {
                       ) : null}
                       <div className="flex items-start justify-between gap-4">
                         <p className="font-medium text-white">
-                          {index + 1}. {mcq.question}{" "}
-                          <span className="text-xs font-normal text-cyan-200">
-                            ({mcq.marks ?? 1} {mcq.marks === 1 ? "mark" : "marks"})
-                          </span>
+                          {index + 1}. {mcq.question}
                         </p>
                         <div className="flex shrink-0 gap-3">
                           <button
