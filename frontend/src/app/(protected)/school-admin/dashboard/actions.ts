@@ -35,10 +35,11 @@ export async function loadSchoolAdminDashboardData() {
       id: string;
       assessmentId: string;
       correctOption?: number;
+      marks?: number;
     }>("teacher_mcqs").find({
       schoolId: session.user.schoolId,
     }, {
-      projection: { id: 1, assessmentId: 1, correctOption: 1 },
+      projection: { id: 1, assessmentId: 1, correctOption: 1, marks: 1 },
     }).toArray(),
   ]);
   const assessmentById = new Map(

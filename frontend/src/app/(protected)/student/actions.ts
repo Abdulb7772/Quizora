@@ -279,6 +279,7 @@ export async function loadStudentAssessmentData() {
       answers,
       score: calculated.score,
       totalQuestions: calculated.totalQuestions,
+      totalMarks: calculated.totalMarks,
       percentage: calculated.percentage,
       submittedAt:
         endedAt instanceof Date ? endedAt.toISOString() : String(endedAt ?? ""),
@@ -348,6 +349,7 @@ export async function loadStudentAssessmentData() {
       ...(typeof mcq.scenarioImageUrl === "string"
         ? { scenarioImageUrl: mcq.scenarioImageUrl }
         : {}),
+      marks: typeof mcq.marks === "number" ? mcq.marks : 1,
     })),
     attempts: summarizedAttempts,
   };
@@ -401,6 +403,7 @@ export async function loadStudentAttemptReview(input: unknown) {
     scenarioText?: string;
     scenarioImageUrl?: string;
     correctOption?: number;
+    marks?: number;
   }>("teacher_mcqs").find({
     schoolId: session.user.schoolId,
     assessmentId: String(attempt.assessmentId),
@@ -447,6 +450,7 @@ export async function loadStudentAttemptReview(input: unknown) {
     !Array.isArray(attempt.answers)
       ? attempt.answers as Record<string, number>
       : {};
+  const calculated = calculateAssessmentScore(storedQuestions, answers);
 
   return {
     error: null,
@@ -472,9 +476,11 @@ export async function loadStudentAttemptReview(input: unknown) {
         ...(typeof question.correctOption === "number"
           ? { correctOption: question.correctOption }
           : {}),
+        marks: typeof question.marks === "number" ? question.marks : 1,
       })),
-      score: calculateAssessmentScore(storedQuestions, answers).score,
-      totalQuestions: storedQuestions.length,
+      score: calculated.score,
+      totalQuestions: calculated.totalQuestions,
+      totalMarks: calculated.totalMarks,
     },
   };
 }
@@ -783,7 +789,7 @@ export async function finishStudentAssessment(input: unknown) {
       schoolId: session.user.schoolId,
       assessmentId: parsed.data.assessmentId,
     },
-    { projection: { id: 1, correctOption: 1 } },
+    { projection: { id: 1, correctOption: 1, marks: 1 } },
   ).toArray();
   if (
     parsed.data.reason === "completed" &&
@@ -801,6 +807,7 @@ export async function finishStudentAssessment(input: unknown) {
         assessmentTitle: String(assessment?.title ?? attempt.assessmentTitle ?? "Assessment"),
         score: calculated.score,
         totalQuestions: questions.length,
+        totalMarks: calculated.totalMarks,
         percentage: calculated.percentage,
         remainingSeconds,
         answers: parsed.data.answers,
@@ -817,6 +824,7 @@ export async function finishStudentAssessment(input: unknown) {
     error: null,
     score: calculated.score,
     totalQuestions: questions.length,
+    totalMarks: calculated.totalMarks,
     percentage: calculated.percentage,
     showAnswers:
       attempt.showAnswers === true ||

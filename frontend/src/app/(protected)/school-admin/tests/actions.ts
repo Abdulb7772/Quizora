@@ -102,7 +102,7 @@ export async function loadSchoolAdminAssessmentData() {
             : {};
         const calculated = calculateAssessmentScore(assessmentQuestions, answers);
         const score = calculated.score;
-        const total = calculated.totalQuestions;
+        const total = calculated.totalMarks;
         const submittedDate = attempt.endedAt ?? attempt.updatedAt ?? attempt.startedAt;
         const submittedAt =
           submittedDate instanceof Date
@@ -116,6 +116,7 @@ export async function loadSchoolAdminAssessmentData() {
           status: String(attempt.status),
           score,
           total,
+          totalMarks: calculated.totalMarks,
           percentage: calculated.percentage,
           submittedAt,
         }];
@@ -149,6 +150,7 @@ export async function loadSchoolAdminAssessmentData() {
             typeof question.correctOption === "number"
               ? question.correctOption
               : null,
+          marks: typeof question.marks === "number" ? question.marks : 1,
         })),
         attempts: scoreAttempts,
       };

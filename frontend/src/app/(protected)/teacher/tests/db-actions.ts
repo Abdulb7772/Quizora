@@ -354,12 +354,13 @@ export async function endTeacherAssessment(input: unknown) {
   const questions = await database.collection<{
     id: string;
     correctOption?: number;
+    marks?: number;
   }>("teacher_mcqs").find(
     {
       schoolId: session.user.schoolId,
       assessmentId: parsed.data.assessmentId,
     },
-    { projection: { id: 1, correctOption: 1 } },
+    { projection: { id: 1, correctOption: 1, marks: 1 } },
   ).toArray();
   const activeAttempts = await attempts.find({
     schoolId: session.user.schoolId,
@@ -524,12 +525,13 @@ export async function loadTeacherLiveAttempts(input: unknown) {
   const questions = await database.collection<{
     id: string;
     correctOption?: number;
+    marks?: number;
   }>("teacher_mcqs").find(
     {
       schoolId: session.user.schoolId,
       assessmentId: parsed.data.assessmentId,
     },
-    { projection: { id: 1, correctOption: 1 } },
+    { projection: { id: 1, correctOption: 1, marks: 1 } },
   ).toArray();
   return {
     error: null,
@@ -560,6 +562,7 @@ export async function loadTeacherLiveAttempts(input: unknown) {
           !attempt.restartIssuedAt,
         score: isFinished ? calculated.score : null,
         totalQuestions: isFinished ? calculated.totalQuestions : null,
+        totalMarks: isFinished ? calculated.totalMarks : null,
         percentage: isFinished ? calculated.percentage : null,
         remainingSeconds:
           typeof attempt.remainingSeconds === "number" ? attempt.remainingSeconds : null,
@@ -639,12 +642,13 @@ export async function loadTeacherScoreReport(input: unknown) {
   const questions = await database.collection<{
     id: string;
     correctOption?: number;
+    marks?: number;
   }>("teacher_mcqs").find(
     {
       schoolId: session.user.schoolId,
       assessmentId: parsed.data.assessmentId,
     },
-    { projection: { id: 1, correctOption: 1 } },
+    { projection: { id: 1, correctOption: 1, marks: 1 } },
   ).toArray();
   const totalAttemptsByStudent = new Map<string, number>();
   for (const attempt of attempts) {
@@ -697,6 +701,7 @@ export async function loadTeacherScoreReport(input: unknown) {
       status: String(attempt.status),
       score: calculated.score,
       totalQuestions: calculated.totalQuestions,
+      totalMarks: calculated.totalMarks,
       percentage: calculated.percentage,
       submittedAt: endedAt.toISOString(),
     });
@@ -897,9 +902,10 @@ export async function suspendTeacherAssessmentAttempt(input: unknown) {
   const questions = await database.collection<{
     id: string;
     correctOption?: number;
+    marks?: number;
   }>("teacher_mcqs").find(
     { schoolId: session.user.schoolId, assessmentId: attempt.assessmentId },
-    { projection: { id: 1, correctOption: 1 } },
+    { projection: { id: 1, correctOption: 1, marks: 1 } },
   ).toArray();
   const score = calculateAssessmentScore(questions, attempt.answers);
   const now = new Date();
@@ -925,6 +931,7 @@ export async function suspendTeacherAssessmentAttempt(input: unknown) {
         remainingSeconds,
         score: score.score,
         totalQuestions: score.totalQuestions,
+        totalMarks: score.totalMarks,
         percentage: score.percentage,
         endedAt: now,
         updatedAt: now,

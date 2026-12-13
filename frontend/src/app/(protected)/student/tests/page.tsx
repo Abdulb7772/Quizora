@@ -18,6 +18,7 @@ import {
   type TeacherAssessment,
   type TeacherMcq,
 } from "@/lib/teacher-data";
+import { calculateAssessmentScore } from "@/lib/assessment-scoring";
 import {
   finishStudentAssessment,
   loadStudentAttemptStatus,
@@ -36,6 +37,7 @@ type StudentAttemptReview = {
   questions: TeacherMcq[];
   score: number | null;
   totalQuestions: number;
+  totalMarks: number;
 };
 type StudentLocation = {
   latitude: number;
@@ -199,6 +201,8 @@ export default function StudentTestsPage() {
             questions,
             score: localAttempt.score,
             totalQuestions: localAttempt.totalQuestions ?? questions.length,
+            totalMarks: localAttempt.totalMarks ??
+              questions.reduce((sum, question) => sum + (question.marks ?? 1), 0),
           });
           return;
         }
@@ -261,13 +265,11 @@ export default function StudentTestsPage() {
     }
 
     const assessmentMcqs = mcqs.filter((mcq) => mcq.assessmentId === assessment.id);
+    const locallyCalculated = calculateAssessmentScore(assessmentMcqs, finalAnswers);
     const correct =
       "score" in finishResult && typeof finishResult.score === "number"
         ? finishResult.score
-        : assessmentMcqs.reduce(
-      (total, mcq) => total + (finalAnswers[mcq.id] === mcq.correctOption ? 1 : 0),
-      0,
-    );
+        : locallyCalculated.score;
     const totalQuestions =
       "totalQuestions" in finishResult && typeof finishResult.totalQuestions === "number"
         ? finishResult.totalQuestions
@@ -275,9 +277,11 @@ export default function StudentTestsPage() {
     const percentage =
       "percentage" in finishResult && typeof finishResult.percentage === "number"
         ? finishResult.percentage
-        : totalQuestions
-          ? Math.round((correct / totalQuestions) * 100)
-          : 0;
+        : locallyCalculated.percentage;
+    const totalMarks =
+      "totalMarks" in finishResult && typeof finishResult.totalMarks === "number"
+        ? finishResult.totalMarks
+        : locallyCalculated.totalMarks;
     const showAnswersEnabled =
       "showAnswers" in finishResult &&
       typeof finishResult.showAnswers === "boolean"
@@ -313,6 +317,7 @@ export default function StudentTestsPage() {
             ? "interrupted"
             : "expired",
       totalQuestions,
+      totalMarks,
       assessmentTitle: assessment.title,
       showAnswers: answersEnabled,
     };
@@ -681,7 +686,12 @@ export default function StudentTestsPage() {
                 ) : null}
               </section>
             ) : null}
-            <h1 className="mt-5 text-xl font-semibold text-white">{currentMcq.question}</h1>
+            <h1 className="mt-5 text-xl font-semibold text-white">
+              {currentMcq.question}{" "}
+              <span className="text-sm font-normal text-cyan-200">
+                ({currentMcq.marks ?? 1} {currentMcq.marks === 1 ? "mark" : "marks"})
+              </span>
+            </h1>
             <div className="mt-6 space-y-3">
               {(optionOrders[currentMcq.id] ?? currentMcq.options.map((_, index) => index)).map(
                 (optionIndex, displayIndex) => {
@@ -789,7 +799,7 @@ export default function StudentTestsPage() {
                 </h2>
                 <p className="mt-3 text-3xl font-bold text-cyan-200">{attempt.percentage}%</p>
                 <p className="mt-1 text-sm text-slate-400">
-                  {attempt.score} / {attempt.totalQuestions ?? "—"} correct ·{" "}
+                  {attempt.score} / {attempt.totalMarks ?? attempt.totalQuestions ?? "—"} marks ·{" "}
                   {attempt.submittedAt ? new Date(attempt.submittedAt).toLocaleString() : "Date unavailable"}
                 </p>
                 {attempt.status === "completed" && attempt.showAnswers ? (
@@ -825,7 +835,7 @@ export default function StudentTestsPage() {
             </h1>
             {attemptReview ? (
               <p className="mt-2 text-sm text-slate-400">
-                Score: {attemptReview.score ?? "—"} / {attemptReview.totalQuestions}
+                Score: {attemptReview.score ?? "—"} / {attemptReview.totalMarks} marks
               </p>
             ) : null}
           </div>
@@ -882,7 +892,12 @@ export default function StudentTestsPage() {
                   ) : null}
                 </section>
               ) : null}
-              <h2 className="mt-4 text-lg font-semibold text-white">{question.question}</h2>
+              <h2 className="mt-4 text-lg font-semibold text-white">
+                {question.question}{" "}
+                <span className="text-sm font-normal text-cyan-200">
+                  ({question.marks ?? 1} {question.marks === 1 ? "mark" : "marks"})
+                </span>
+              </h2>
               <div className="mt-5 space-y-3">
                 {(attemptReview?.optionOrders[question.id] ??
                   question.options.map((_, index) => index)

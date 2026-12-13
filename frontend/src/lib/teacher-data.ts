@@ -20,6 +20,7 @@ export type TeacherMcq = {
   scenarioText?: string;
   scenarioImageUrl?: string;
   correctOption?: number;
+  marks?: number;
 };
 
 export type StudentAttempt = {
@@ -35,6 +36,7 @@ export type StudentAttempt = {
   attemptCount?: number;
   status?: "in_progress" | "completed" | "interrupted" | "expired" | "closed";
   totalQuestions?: number;
+  totalMarks?: number;
   assessmentTitle?: string;
   showAnswers?: boolean;
   restartCount?: number;

@@ -60,7 +60,7 @@ type LiveAttempt = {
   restartCount: number;
   canRestart: boolean;
   score: number | null;
-  totalQuestions: number | null;
+  totalMarks: number | null;
   percentage: number | null;
   remainingSeconds: number | null;
   location: {
@@ -675,9 +675,9 @@ export default function TeacherDashboardPage() {
                                     : `Ended${attempt.endReason ? `: ${attempt.endReason.replace(/-/g, " ")}` : ""}`}
                               {attempt.startedAt ? ` · Started ${new Date(attempt.startedAt).toLocaleString()}` : ""}
                             </p>
-                            {attempt.score !== null && attempt.totalQuestions !== null ? (
+                            {attempt.score !== null && attempt.totalMarks !== null ? (
                               <p className="mt-1 text-sm font-semibold text-cyan-200">
-                                Score: {attempt.score} / {attempt.totalQuestions}
+                                Score: {attempt.score} / {attempt.totalMarks} marks
                                 {attempt.percentage !== null ? ` (${attempt.percentage}%)` : ""}
                               </p>
                             ) : null}

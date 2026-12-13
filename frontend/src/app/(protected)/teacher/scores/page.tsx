@@ -22,7 +22,7 @@ type ScoreRow = {
   attemptCount: number;
   status: string;
   score: number;
-  totalQuestions: number;
+  totalMarks: number;
   percentage: number;
   submittedAt: string;
 };
@@ -167,7 +167,7 @@ export default function TeacherScoresPage() {
     document.setFont("helvetica", "normal");
 
     for (const row of rows) {
-      const line = `#${row.attemptNumber} of ${row.attemptCount} · ${row.name} · ${row.rollNumber} · ${row.score}/${row.totalQuestions} (${row.percentage}%) · ${row.status.replace(/-/g, " ")} · ${new Date(row.submittedAt).toLocaleString()}`;
+      const line = `#${row.attemptNumber} of ${row.attemptCount} · ${row.name} · ${row.rollNumber} · ${row.score}/${row.totalMarks} marks (${row.percentage}%) · ${row.status.replace(/-/g, " ")} · ${new Date(row.submittedAt).toLocaleString()}`;
       const wrapped = document.splitTextToSize(line, 180);
       if (y + wrapped.length * 4.5 > bottom) {
         document.addPage();
@@ -287,7 +287,7 @@ export default function TeacherScoresPage() {
                       {row.attemptNumber} of {row.attemptCount}
                     </td>
                     <td className="px-5 py-4 font-semibold text-cyan-200">
-                      {row.score} / {row.totalQuestions} ({row.percentage}%)
+                      {row.score} / {row.totalMarks} marks ({row.percentage}%)
                     </td>
                     <td className="px-5 py-4 capitalize text-slate-300">
                       {row.status.replace(/-/g, " ")}

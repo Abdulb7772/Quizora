@@ -122,7 +122,7 @@ export default function TestsPage() {
                         <td className="px-5 py-4 font-mono">{attempt.rollNumber}</td>
                         <td className="px-5 py-4">#{attempt.attemptNumber}</td>
                         <td className="px-5 py-4 font-semibold text-cyan-200">
-                          {attempt.score} / {attempt.total} · {attempt.percentage}%
+                          {attempt.score} / {attempt.totalMarks ?? attempt.total} marks · {attempt.percentage}%
                         </td>
                         <td className="px-5 py-4 capitalize">{attempt.status.replace("-", " ")}</td>
                         <td className="px-5 py-4 text-right">
@@ -182,7 +182,12 @@ export default function TestsPage() {
                         ) : null}
                       </div>
                     ) : null}
-                    <h3 className="font-semibold text-white">{question.question}</h3>
+                    <h3 className="font-semibold text-white">
+                      {question.question}{" "}
+                      <span className="text-xs font-normal text-cyan-200">
+                        ({question.marks ?? 1} {question.marks === 1 ? "mark" : "marks"})
+                      </span>
+                    </h3>
                     <div className="mt-4 grid gap-2 sm:grid-cols-2">
                       {question.options.map((option, optionIndex) => (
                         <div
