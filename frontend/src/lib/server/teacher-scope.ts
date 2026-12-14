@@ -1,8 +1,10 @@
 import type { Db } from "mongodb";
 
 import { AccountModel } from "@backend/models/account.model";
+import type { TeacherClassAssignment } from "@backend/models/user.model";
 
 export type TeacherAssignment = {
+  classAssignments: TeacherClassAssignment[];
   classId: string;
   subjects: string[];
 };
@@ -13,16 +15,34 @@ export async function loadTeacherAssignment(
   schoolId: string,
 ): Promise<TeacherAssignment | null> {
   const account = await new AccountModel(database).findById(teacherId);
-  if (
-    !account ||
-    account.role !== "teacher" ||
-    account.schoolId !== schoolId ||
-    !account.classId ||
-    !account.subjects?.length
-  ) {
+  if (!account || account.role !== "teacher" || account.schoolId !== schoolId) {
     return null;
   }
-  return { classId: account.classId, subjects: account.subjects };
+  const classAssignments = Array.isArray(account.classAssignments)
+    ? account.classAssignments.filter(
+        (assignment) =>
+          typeof assignment.classId === "string" &&
+          assignment.classId.length > 0 &&
+          Array.isArray(assignment.subjects) &&
+          assignment.subjects.length > 0,
+      )
+    : [];
+  const assignments = classAssignments.length
+    ? classAssignments
+    : account.classId && account.subjects?.length
+      ? [{
+          classId: account.classId,
+          subjects: account.subjects,
+          isClassTeacher: account.isClassTeacher ?? false,
+        }]
+      : [];
+  const primaryAssignment = assignments[0];
+  if (!primaryAssignment) return null;
+  return {
+    classAssignments: assignments,
+    classId: primaryAssignment.classId,
+    subjects: primaryAssignment.subjects,
+  };
 }
 
 export function teacherCanAccessAssessment(
@@ -33,11 +53,12 @@ export function teacherCanAccessAssessment(
     return false;
   }
   const { subject } = assessment;
-  return (
-    assessment.classId === assignment.classId &&
-    typeof subject === "string" &&
-    assignment.subjects.some(
-      (assigned) => assigned.toLowerCase() === subject.toLowerCase(),
-    )
+  return typeof subject === "string" && assignment.classAssignments.some(
+    (assigned) =>
+      assessment.classId === assigned.classId &&
+      assigned.subjects.some(
+        (assignedSubject) =>
+          assignedSubject.toLowerCase() === subject.toLowerCase(),
+      ),
   );
 }

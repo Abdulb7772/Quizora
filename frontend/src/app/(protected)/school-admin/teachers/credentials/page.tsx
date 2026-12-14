@@ -54,7 +54,13 @@ export default function TeacherCredentialsPage() {
 
       <div className="mt-8 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
         {teachers.map((teacher) => {
-          const teacherClass = classes.find((item) => item.id === teacher.classId);
+          const assignments = teacher.classAssignments?.length
+            ? teacher.classAssignments
+            : [{
+                classId: teacher.classId,
+                subjects: teacher.subjects,
+                isClassTeacher: teacher.isClassTeacher ?? false,
+              }];
           return (
             <article
               className="rounded-2xl border border-white/10 bg-white/[0.05] p-5 shadow-xl shadow-slate-950/10 backdrop-blur-md"
@@ -70,10 +76,16 @@ export default function TeacherCredentialsPage() {
                 <div>
                   <p className="text-xs uppercase tracking-wider text-slate-500">Assignment</p>
                   <p className="mt-1 text-sm text-slate-200">
-                    {teacherClass
-                      ? `${teacherClass.name} — Section ${teacherClass.section}`
-                      : "Not assigned"}
-                    {teacher.subjects.length ? ` · ${teacher.subjects.join(", ")}` : ""}
+                    {assignments.map((assignment) => {
+                      const teacherClass = classes.find((item) => item.id === assignment.classId);
+                      return [
+                        teacherClass
+                          ? `${teacherClass.name} — Section ${teacherClass.section}`
+                          : "Class unavailable",
+                        assignment.subjects.join(", "),
+                        assignment.isClassTeacher ? "Class teacher" : "",
+                      ].filter(Boolean).join(" · ");
+                    }).join(" | ") || "Not assigned"}
                   </p>
                 </div>
                 <p className="text-xs text-slate-400">

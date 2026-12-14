@@ -10,14 +10,18 @@ import { SchoolAdminModel } from "@backend/models/school-admin.model";
 import { getDatabase } from "@/lib/db/mongodb";
 import { writeActivity } from "@/lib/server/activity-log";
 
+const teacherAssignmentSchema = z.object({
+  classId: z.string().trim().min(1).max(80),
+  subjects: z.array(z.string().trim().min(1).max(60)).min(1).max(40),
+  isClassTeacher: z.boolean().default(false),
+});
+
 const teacherAccountSchema = z.object({
   accountId: z.string().trim().regex(/^[a-f\d]{24}$/i).optional(),
   name: z.string().trim().min(2).max(120),
   email: z.string().trim().email(),
   password: z.string().min(8).max(128).optional(),
-  classId: z.string().trim().min(1).max(80),
-  subjects: z.array(z.string().trim().min(1).max(60)).min(1).max(40),
-  isClassTeacher: z.boolean().default(false),
+  classAssignments: z.array(teacherAssignmentSchema).min(1).max(30),
 });
 
 function isDuplicateClassTeacherError(error: unknown) {
@@ -35,8 +39,33 @@ function isDuplicateClassTeacherError(error: unknown) {
     typeof keyPattern === "object" &&
     keyPattern !== null &&
     "schoolId" in keyPattern &&
-    "classId" in keyPattern
+    ("classId" in keyPattern || "classTeacherClassIds" in keyPattern)
   );
+}
+
+function getAssignments(account: {
+  classAssignments?: Array<{
+    classId: string;
+    subjects: string[];
+    isClassTeacher?: boolean;
+  }>;
+  classId?: string;
+  subjects?: string[];
+  isClassTeacher?: boolean;
+}) {
+  if (Array.isArray(account.classAssignments) && account.classAssignments.length) {
+    return account.classAssignments.map((assignment) => ({
+      ...assignment,
+      isClassTeacher: assignment.isClassTeacher ?? false,
+    }));
+  }
+  return account.classId && account.subjects?.length
+    ? [{
+        classId: account.classId,
+        subjects: account.subjects,
+        isClassTeacher: account.isClassTeacher ?? false,
+      }]
+    : [];
 }
 
 export async function saveTeacherAccount(input: unknown) {
@@ -63,55 +92,71 @@ export async function saveTeacherAccount(input: unknown) {
 
   const database = await getDatabase();
   const accounts = new AccountModel(database);
-  const users = database.collection("users");
+  const users = database.collection<StoredAccount>("users");
   await users.createIndex(
-    { schoolId: 1, classId: 1 },
+    { schoolId: 1, classTeacherClassIds: 1 },
     {
       unique: true,
-      name: "one_class_teacher_per_school_class",
-      partialFilterExpression: { role: "teacher", isClassTeacher: true },
+      name: "one_class_teacher_per_school_class_assignment",
+      partialFilterExpression: { role: "teacher", classTeacherClassIds: { $exists: true } },
     },
   );
   const classes = await new SchoolAdminModel(database).list(
     "classes",
     session.user.schoolId,
   );
-  const teacherClass = classes.find((item) => item.id === parsed.data.classId);
-  if (
-    !teacherClass ||
-    !Array.isArray(teacherClass.subjects) ||
-    parsed.data.subjects.some((subject) => !teacherClass.subjects.includes(subject))
-  ) {
-    return { error: "Choose subjects assigned to a class in your school.", id: null };
+  const seenClassIds = new Set<string>();
+  for (const assignment of parsed.data.classAssignments) {
+    if (seenClassIds.has(assignment.classId)) {
+      return { error: "Choose each class only once.", id: null };
+    }
+    seenClassIds.add(assignment.classId);
+    const teacherClass = classes.find((item) => item.id === assignment.classId);
+    if (
+      !teacherClass ||
+      !Array.isArray(teacherClass.subjects) ||
+      assignment.subjects.some((subject) => !teacherClass.subjects.includes(subject))
+    ) {
+      return { error: "Choose subjects assigned to each selected class.", id: null };
+    }
   }
-  const conflictingClassTeacher = parsed.data.isClassTeacher
-    ? await users.findOne({
-        schoolId: session.user.schoolId,
-        role: "teacher",
-        classId: parsed.data.classId,
-        isClassTeacher: true,
-        ...(parsed.data.accountId
-          ? { _id: { $ne: new ObjectId(parsed.data.accountId) } }
-          : {}),
-      })
-    : null;
-  if (conflictingClassTeacher) {
-    return {
-      error: "This class already has a class teacher. Edit that teacher's assignment first.",
-      id: null,
-    };
-  }
-  const conflictingTeacher = await database.collection("users").findOne({
+  const otherTeachers = await users.find({
     schoolId: session.user.schoolId,
     role: "teacher",
-    classId: parsed.data.classId,
-    subjects: { $in: parsed.data.subjects },
     ...(parsed.data.accountId
       ? { _id: { $ne: new ObjectId(parsed.data.accountId) } }
       : {}),
-  });
-  if (conflictingTeacher) {
-    return { error: "One of these class subjects is already assigned to another teacher.", id: null };
+  }).toArray();
+  for (const assignment of parsed.data.classAssignments) {
+    for (const teacher of otherTeachers) {
+      const currentAssignments = getAssignments(teacher);
+      const currentClass = currentAssignments.find(
+        (current) => current.classId === assignment.classId,
+      );
+      if (!currentClass) continue;
+      if (
+        assignment.isClassTeacher &&
+        currentClass.isClassTeacher
+      ) {
+        return {
+          error: "This class already has a class teacher. Edit that teacher's assignment first.",
+          id: null,
+        };
+      }
+      if (
+        currentClass.subjects.some((subject) =>
+          assignment.subjects.some(
+            (selectedSubject) =>
+              selectedSubject.toLowerCase() === subject.toLowerCase(),
+          ),
+        )
+      ) {
+        return {
+          error: "One of these class subjects is already assigned to another teacher.",
+          id: null,
+        };
+      }
+    }
   }
 
   const existingAccount = await accounts.findByEmail(parsed.data.email);
@@ -123,6 +168,7 @@ export async function saveTeacherAccount(input: unknown) {
   }
 
   if (parsed.data.accountId) {
+    const primaryAssignment = parsed.data.classAssignments[0];
     let updatedAccount: StoredAccount | null;
     try {
       updatedAccount = await accounts.updateManagedAccount(
@@ -132,9 +178,16 @@ export async function saveTeacherAccount(input: unknown) {
           email: parsed.data.email,
           role: "teacher",
           schoolId: session.user.schoolId,
-          classId: parsed.data.classId,
-          subjects: parsed.data.subjects,
-          isClassTeacher: parsed.data.isClassTeacher,
+          classId: primaryAssignment.classId,
+          subjects: primaryAssignment.subjects,
+          classAssignments: parsed.data.classAssignments,
+          ...(parsed.data.classAssignments.some((assignment) => assignment.isClassTeacher)
+            ? {
+                classTeacherClassIds: parsed.data.classAssignments
+                  .filter((assignment) => assignment.isClassTeacher)
+                  .map((assignment) => assignment.classId),
+              }
+            : {}),
           ...(parsed.data.password
             ? { passwordHash: await hash(parsed.data.password, 12) }
             : {}),
@@ -143,7 +196,10 @@ export async function saveTeacherAccount(input: unknown) {
         "teacher",
       );
     } catch (error) {
-      if (isDuplicateClassTeacherError(error) && parsed.data.isClassTeacher) {
+      if (
+        isDuplicateClassTeacherError(error) &&
+        parsed.data.classAssignments.some((assignment) => assignment.isClassTeacher)
+      ) {
         return {
           error: "This class already has a class teacher. Edit that teacher's assignment first.",
           id: null,
@@ -167,6 +223,7 @@ export async function saveTeacherAccount(input: unknown) {
   }
 
   let account: StoredAccount;
+  const primaryAssignment = parsed.data.classAssignments[0];
   try {
     account = await accounts.create({
       email: parsed.data.email.toLowerCase(),
@@ -174,14 +231,24 @@ export async function saveTeacherAccount(input: unknown) {
       passwordHash: await hash(parsed.data.password!, 12),
       role: "teacher",
       schoolId: session.user.schoolId,
-      classId: parsed.data.classId,
-      subjects: parsed.data.subjects,
-      isClassTeacher: parsed.data.isClassTeacher,
+      classId: primaryAssignment.classId,
+      subjects: primaryAssignment.subjects,
+      classAssignments: parsed.data.classAssignments,
+      ...(parsed.data.classAssignments.some((assignment) => assignment.isClassTeacher)
+        ? {
+            classTeacherClassIds: parsed.data.classAssignments
+              .filter((assignment) => assignment.isClassTeacher)
+              .map((assignment) => assignment.classId),
+          }
+        : {}),
       isActive: true,
       isVerified: true,
     });
   } catch (error) {
-    if (isDuplicateClassTeacherError(error) && parsed.data.isClassTeacher) {
+    if (
+      isDuplicateClassTeacherError(error) &&
+      parsed.data.classAssignments.some((assignment) => assignment.isClassTeacher)
+    ) {
       return {
         error: "This class already has a class teacher. Edit that teacher's assignment first.",
         id: null,
@@ -220,9 +287,10 @@ export async function loadSchoolAdminTeachers() {
       accountId: teacher._id.toString(),
       name: teacher.name,
       email: teacher.email,
-      classId: teacher.classId ?? "",
-      subjects: teacher.subjects ?? [],
-      isClassTeacher: teacher.isClassTeacher ?? false,
+      classAssignments: getAssignments(teacher),
+      classId: getAssignments(teacher)[0]?.classId ?? "",
+      subjects: getAssignments(teacher)[0]?.subjects ?? [],
+      isClassTeacher: getAssignments(teacher)[0]?.isClassTeacher ?? false,
     })),
   };
 }

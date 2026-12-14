@@ -96,13 +96,25 @@ export async function loadSchoolAdminDashboardData() {
         studentCount: students.filter(
           (student) => student.isActive && student.classId === id,
         ).length,
-        teachers: teachers
-          .filter((teacher) => teacher.classId === id)
-          .map((teacher) => ({
-            id: teacher._id.toString(),
-            name: teacher.name,
-            subjects: teacher.subjects ?? [],
-          })),
+        teachers: teachers.flatMap((teacher) => {
+          const assignment = teacher.classAssignments?.find(
+            (item) => item.classId === id,
+          ) ?? (teacher.classId === id
+            ? {
+                classId: id,
+                subjects: teacher.subjects ?? [],
+                isClassTeacher: teacher.isClassTeacher ?? false,
+              }
+            : null);
+          return assignment
+            ? [{
+                id: teacher._id.toString(),
+                name: teacher.name,
+                subjects: assignment.subjects,
+                isClassTeacher: assignment.isClassTeacher,
+              }]
+            : [];
+        }),
         subjectScores: subjects.map((subject) => {
           const scores = scoreEntries.get(`${id}:${subject}`) ?? [];
           return {

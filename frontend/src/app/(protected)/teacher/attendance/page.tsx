@@ -14,6 +14,7 @@ import {
 import { loadTeacherAssignmentContext } from "../tests/db-actions";
 
 type AttendanceDay = {
+  classId: string;
   date: string;
   savedAt: string;
   records: Array<{
@@ -27,7 +28,7 @@ type AttendanceDay = {
 export default function TeacherAttendancePage() {
   const [report, setReport] = useState<AttendanceClassReport[]>([]);
   const [attendanceDays, setAttendanceDays] = useState<AttendanceDay[]>([]);
-  const [classGroup, setClassGroup] = useState<SchoolClass | null>(null);
+  const [classGroups, setClassGroups] = useState<SchoolClass[]>([]);
   const [teacher, setTeacher] = useState<SchoolTeacher | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -41,51 +42,52 @@ export default function TeacherAttendancePage() {
         setError(attendanceResult.error ?? contextResult.error ?? "Could not load attendance.");
         return;
       }
-      const activeClass = contextResult.classes[0] ?? null;
-      setClassGroup(activeClass);
+      setClassGroups(contextResult.classes);
       setTeacher(contextResult.teacher);
       setAttendanceDays(attendanceResult.records);
-      if (!activeClass) return;
-
-      const studentStats = new Map<string, {
-        name: string;
-        rollNumber: string;
-        presentDays: number;
-        totalDays: number;
-        leaveDays: number;
-      }>();
-      let presentCount = 0;
-      let absentCount = 0;
-      let leaveCount = 0;
-      for (const day of attendanceResult.records) {
-        for (const student of day.records) {
-          const current = studentStats.get(student.studentId) ?? {
-            name: student.name,
-            rollNumber: student.rollNumber,
-            presentDays: 0,
-            totalDays: 0,
-            leaveDays: 0,
-          };
-          if (student.status === "leave") {
-            current.leaveDays += 1;
-            leaveCount += 1;
-          } else if (student.status === "present") {
-            current.totalDays += 1;
-            current.presentDays += 1;
-            presentCount += 1;
-          } else {
-            current.totalDays += 1;
-            absentCount += 1;
+      const reports = contextResult.classes.flatMap((classGroup) => {
+        const classDays = attendanceResult.records.filter(
+          (day) => day.classId === classGroup.id,
+        );
+        if (!classDays.length) return [];
+        const studentStats = new Map<string, {
+          name: string;
+          rollNumber: string;
+          presentDays: number;
+          totalDays: number;
+          leaveDays: number;
+        }>();
+        let presentCount = 0;
+        let absentCount = 0;
+        let leaveCount = 0;
+        for (const day of classDays) {
+          for (const student of day.records) {
+            const current = studentStats.get(student.studentId) ?? {
+              name: student.name,
+              rollNumber: student.rollNumber,
+              presentDays: 0,
+              totalDays: 0,
+              leaveDays: 0,
+            };
+            if (student.status === "leave") {
+              current.leaveDays += 1;
+              leaveCount += 1;
+            } else if (student.status === "present") {
+              current.totalDays += 1;
+              current.presentDays += 1;
+              presentCount += 1;
+            } else {
+              current.totalDays += 1;
+              absentCount += 1;
+            }
+            studentStats.set(student.studentId, current);
           }
-          studentStats.set(student.studentId, current);
         }
-      }
-      setReport(attendanceResult.records.length
-        ? [{
-            id: activeClass.id,
-            name: activeClass.name,
-            section: activeClass.section,
-            attendanceDays: attendanceResult.records.length,
+        return [{
+            id: classGroup.id,
+            name: classGroup.name,
+            section: classGroup.section,
+            attendanceDays: classDays.length,
             presentCount,
             absentCount,
             leaveCount,
@@ -98,8 +100,9 @@ export default function TeacherAttendancePage() {
                   : null,
               }))
               .sort((left, right) => left.rollNumber.localeCompare(right.rollNumber)),
-          }]
-        : []);
+          }];
+      });
+      setReport(reports);
     }).catch((loadError: unknown) => {
       console.error("Teacher attendance records could not be loaded:", loadError);
       setError("Teacher attendance records could not be loaded.");
@@ -107,8 +110,11 @@ export default function TeacherAttendancePage() {
   }, []);
 
   const className = useMemo(
-    () => classGroup && `${classGroup.name} — Section ${classGroup.section}`,
-    [classGroup],
+    () =>
+      classGroups
+        .map((classGroup) => `${classGroup.name} — Section ${classGroup.section}`)
+        .join(", "),
+    [classGroups],
   );
 
   return (
@@ -120,7 +126,7 @@ export default function TeacherAttendancePage() {
           </p>
           <h1 className="mt-2 text-3xl font-semibold text-white">Attendance records</h1>
           <p className="mt-2 text-slate-400">
-            {className ?? (teacher ? "Your assigned class" : "Class attendance history")}
+            {className || (teacher ? "Your assigned classes" : "Class attendance history")}
           </p>
         </div>
         <Link
@@ -146,10 +152,11 @@ export default function TeacherAttendancePage() {
                 {attendanceDays.map((day) => (
                   <article
                     className="rounded-2xl border border-white/10 bg-white/[0.05] p-5"
-                    key={day.date}
+                    key={`${day.classId}:${day.date}`}
                   >
                     <div className="flex flex-wrap justify-between gap-2">
                       <h3 className="font-semibold text-white">
+                        {classGroups.find((classGroup) => classGroup.id === day.classId)?.name ?? "Class"} ·{" "}
                         {new Date(`${day.date}T00:00:00`).toLocaleDateString()}
                       </h3>
                       <p className="text-xs text-slate-500">

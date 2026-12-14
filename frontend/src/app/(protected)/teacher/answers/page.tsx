@@ -68,8 +68,13 @@ export default function TeacherAnswersPage() {
         (assessment) =>
           Boolean(
             teacher &&
-              assessment.classId === teacher.classId &&
-              teacher.subjects.includes(assessment.subject),
+              (teacher.classAssignments?.some(
+                (assignment) =>
+                  assignment.classId === assessment.classId &&
+                  assignment.subjects.includes(assessment.subject),
+              ) ??
+                (assessment.classId === teacher.classId &&
+                  teacher.subjects.includes(assessment.subject))),
           ),
       ),
     [assessments, teacher],

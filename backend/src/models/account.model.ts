@@ -1,7 +1,12 @@
 import type { Db, WithId } from "mongodb";
 import { ObjectId } from "mongodb";
 
-import type { StoredUser, UserRecord, UserRole } from "./user.model";
+import type {
+  StoredUser,
+  TeacherClassAssignment,
+  UserRecord,
+  UserRole,
+} from "./user.model";
 
 export type AccountRecord = Pick<
   UserRecord,
@@ -16,6 +21,8 @@ export type AccountRecord = Pick<
   | "classId"
   | "subjects"
   | "isClassTeacher"
+  | "classAssignments"
+  | "classTeacherClassIds"
   | "profileImageUrl"
 > & {
   lastLoginAt?: Date;
@@ -35,6 +42,8 @@ export type NewAccount = Pick<
   | "classId"
   | "subjects"
   | "isClassTeacher"
+  | "classAssignments"
+  | "classTeacherClassIds"
   | "profileImageUrl"
 > & {
   isActive: boolean;
@@ -224,6 +233,12 @@ export class AccountModel {
       ...(account.isClassTeacher !== undefined
         ? { isClassTeacher: account.isClassTeacher }
         : {}),
+      ...(account.classAssignments
+        ? { classAssignments: account.classAssignments }
+        : {}),
+      ...(account.classTeacherClassIds?.length
+        ? { classTeacherClassIds: account.classTeacherClassIds }
+        : {}),
       ...(account.profileImageUrl ? { profileImageUrl: account.profileImageUrl } : {}),
     };
   }
@@ -298,6 +313,8 @@ export class AccountModel {
       classId?: string;
       subjects?: string[];
       isClassTeacher?: boolean;
+      classAssignments?: TeacherClassAssignment[];
+      classTeacherClassIds?: string[];
     },
     scopeSchoolId?: string,
     expectedRole?: Exclude<AccountRecord["role"], "super_admin">,
@@ -323,11 +340,32 @@ export class AccountModel {
           ...(account.isClassTeacher !== undefined
             ? { isClassTeacher: account.isClassTeacher }
             : {}),
+          ...(account.classAssignments !== undefined
+            ? { classAssignments: account.classAssignments }
+            : {}),
+          ...(account.classTeacherClassIds !== undefined
+            ? { classTeacherClassIds: account.classTeacherClassIds }
+            : {}),
           ...(account.passwordHash ? { passwordHash: account.passwordHash } : {}),
         },
-        ...(account.role !== "teacher"
-          ? { $unset: { isClassTeacher: "" } }
-          : {}),
+        ...(account.classAssignments !== undefined
+          ? {
+              $unset: {
+                isClassTeacher: "",
+                ...(account.classTeacherClassIds?.length
+                  ? {}
+                  : { classTeacherClassIds: "" }),
+              },
+            }
+          : account.role !== "teacher"
+            ? {
+                $unset: {
+                  isClassTeacher: "",
+                  classAssignments: "",
+                  classTeacherClassIds: "",
+                },
+              }
+            : {}),
       },
       {
         returnDocument: "after",

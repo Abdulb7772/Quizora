@@ -78,6 +78,7 @@ function formatCoordinate(value: number, positive: string, negative: string) {
 
 export default function TeacherDashboardPage() {
   const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [attendanceClassId, setAttendanceClassId] = useState("");
   const [assessments, setAssessments] = useState<TeacherAssessment[]>([]);
   const [attemptsByAssessment, setAttemptsByAssessment] = useState<Record<string, LiveAttempt[]>>({});
   const [selectedClassId, setSelectedClassId] = useState("all");
@@ -137,6 +138,7 @@ export default function TeacherDashboardPage() {
           return;
         }
         setClasses(contextResult.classes);
+        setAttendanceClassId(contextResult.classes[0]?.id ?? "");
         setAssessments(assessmentResult.assessments);
       } catch (loadError) {
         if (!cancelled) {
@@ -172,7 +174,7 @@ export default function TeacherDashboardPage() {
     };
   }, []);
 
-  const assignedClassId = classes[0]?.id ?? "";
+  const assignedClassId = attendanceClassId || classes[0]?.id || "";
 
   useEffect(() => {
     if (!attendanceDate || !assignedClassId) return;
@@ -479,6 +481,25 @@ export default function TeacherDashboardPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-end gap-3">
+            <label className="text-sm font-medium text-slate-300">
+              Class
+              <select
+                className="mt-1 block rounded-xl border border-white/10 bg-slate-950/60 px-4 py-3 text-sm text-white outline-none focus:border-cyan-300/60"
+                onChange={(event) => {
+                  setAttendanceStudents([]);
+                  setAttendanceStatuses({});
+                  setSavedAttendance(null);
+                  setAttendanceClassId(event.target.value);
+                }}
+                value={assignedClassId}
+              >
+                {classes.map((classGroup) => (
+                  <option className="bg-slate-900" key={classGroup.id} value={classGroup.id}>
+                    {classGroup.name} — Section {classGroup.section}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="text-sm font-medium text-slate-300">
               Date
               <input

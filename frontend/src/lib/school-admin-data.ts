@@ -13,6 +13,11 @@ export type SchoolTeacher = {
   classId: string;
   subjects: string[];
   isClassTeacher?: boolean;
+  classAssignments?: Array<{
+    classId: string;
+    subjects: string[];
+    isClassTeacher: boolean;
+  }>;
   portalPassword?: string;
 };
 

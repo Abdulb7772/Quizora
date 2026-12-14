@@ -1,6 +1,6 @@
 "use client";
 
-import { ErrorMessage, Field, Form, Formik } from "formik";
+import { ErrorMessage, Field, FieldArray, Form, Formik } from "formik";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import * as Yup from "yup";
@@ -27,9 +27,11 @@ type TeacherFormValues = {
   name: string;
   email: string;
   portalPassword: string;
-  classId: string;
-  subjects: string[];
-  isClassTeacher: boolean;
+  classAssignments: Array<{
+    classId: string;
+    subjects: string[];
+    isClassTeacher: boolean;
+  }>;
 };
 
 const fieldClass =
@@ -40,31 +42,54 @@ function makeTeacherSchema(editing: boolean, classGroups: SchoolClass[]) {
     name: nameField,
     email: emailField,
     portalPassword: editing ? optionalPasswordField : passwordField,
-    classId: Yup.string()
-      .trim()
-      .max(80, "Class must be 80 characters or less.")
-      .required("Choose a class."),
-    subjects: Yup.array()
-      .of(Yup.string().trim().min(1, "Choose a subject."))
-      .min(1, "Select at least one subject.")
+    classAssignments: Yup.array()
+      .of(
+        Yup.object({
+          classId: Yup.string()
+            .trim()
+            .max(80, "Class must be 80 characters or less.")
+            .required("Choose a class."),
+          subjects: Yup.array()
+            .of(Yup.string().trim().min(1, "Choose a subject."))
+            .min(1, "Select at least one subject.")
+            .test(
+              "class-subjects",
+              "Choose only subjects assigned to this class.",
+              function (subjects = []) {
+                const { classId } = this.parent as { classId: string };
+                const classGroup = classGroups.find((item) => item.id === classId);
+                return Boolean(
+                  classGroup &&
+                    subjects.every(
+                      (subject) =>
+                        typeof subject === "string" &&
+                        classGroup.subjects.includes(subject),
+                    ),
+                );
+              },
+            ),
+          isClassTeacher: Yup.boolean().required(),
+        }),
+      )
+      .min(1, "Assign the teacher to at least one class.")
       .test(
-        "class-subjects",
-        "Choose only subjects assigned to the selected class.",
-        function (subjects = []) {
-          const { classId } = this.parent as { classId: string };
-          const classGroup = classGroups.find((item) => item.id === classId);
-          if (!classGroup) {
-            return false;
-          }
-          return subjects.every(
-            (subject) =>
-              typeof subject === "string" &&
-              classGroup.subjects.includes(subject),
-          );
-        },
+        "unique-classes",
+        "Choose each class only once.",
+        (assignments = []) =>
+          new Set(assignments.map((assignment) => assignment?.classId).filter(Boolean))
+            .size === assignments.filter((assignment) => assignment?.classId).length,
       ),
-    isClassTeacher: Yup.boolean(),
   });
+}
+
+function getTeacherAssignments(teacher: SchoolTeacher) {
+  return teacher.classAssignments?.length
+    ? teacher.classAssignments
+    : [{
+        classId: teacher.classId,
+        subjects: teacher.subjects,
+        isClassTeacher: teacher.isClassTeacher ?? false,
+      }];
 }
 
 export default function TeachersPage() {
@@ -108,9 +133,7 @@ export default function TeachersPage() {
       name: "",
       email: "",
       portalPassword: "",
-      classId: "",
-      subjects: [],
-      isClassTeacher: false,
+      classAssignments: [{ classId: "", subjects: [], isClassTeacher: false }],
     });
   };
 
@@ -120,9 +143,7 @@ export default function TeachersPage() {
       name: teacher.name,
       email: teacher.email,
       portalPassword: teacher.portalPassword ?? "",
-      classId: teacher.classId,
-      subjects: teacher.subjects,
-      isClassTeacher: teacher.isClassTeacher ?? false,
+      classAssignments: getTeacherAssignments(teacher),
     });
   };
 
@@ -176,9 +197,13 @@ export default function TeachersPage() {
       {teachers.length ? (
         <div className="mt-8 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
           {teachers.map((teacher) => {
-            const teacherClass = classGroups.find(
-              (classGroup) => classGroup.id === teacher.classId,
-            );
+            const teacherAssignments = getTeacherAssignments(teacher);
+            const teacherClasses = teacherAssignments.map((assignment) => {
+              const classGroup = classGroups.find(
+                (item) => item.id === assignment.classId,
+              );
+              return `${classGroup?.name ?? "Class unavailable"} — Section ${classGroup?.section ?? "—"}${assignment.isClassTeacher ? " (Class teacher)" : ""}`;
+            });
 
             return (
               <article
@@ -199,7 +224,7 @@ export default function TeachersPage() {
                     <span className="rounded-full bg-emerald-300/10 px-2.5 py-1 text-xs font-semibold text-emerald-200">
                       Assigned
                     </span>
-                    {teacher.isClassTeacher ? (
+                    {teacherAssignments.some((assignment) => assignment.isClassTeacher) ? (
                       <span className="rounded-full bg-cyan-300/10 px-2.5 py-1 text-xs font-semibold text-cyan-100">
                         Class teacher
                       </span>
@@ -208,11 +233,11 @@ export default function TeachersPage() {
                 </div>
                 <div className="mt-5 rounded-xl border border-white/10 bg-slate-950/30 p-3">
                   <p className="text-xs uppercase tracking-wider text-slate-500">Assignment</p>
-                  <p className="mt-1 font-semibold text-white">{teacher.subjects.join(", ")}</p>
+                  <p className="mt-1 font-semibold text-white">
+                    {teacherAssignments.map((assignment) => assignment.subjects.join(", ")).join(" · ")}
+                  </p>
                   <p className="mt-1 text-sm text-slate-400">
-                    {teacherClass
-                      ? `${teacherClass.name} — Section ${teacherClass.section}`
-                      : "Class unavailable"}
+                    {teacherClasses.join(" · ")}
                   </p>
                 </div>
                 <div className="mt-6 flex items-center gap-3 border-t border-white/10 pt-4">
@@ -275,22 +300,28 @@ export default function TeachersPage() {
               const cleanName = values.name.trim();
               const cleanEmail = values.email.trim();
               const cleanPassword = values.portalPassword.trim();
-              const cleanSubjects = values.subjects
-                .map((item) => item.trim())
-                .filter(Boolean);
+              const cleanAssignments = values.classAssignments.map((assignment) => ({
+                classId: assignment.classId,
+                subjects: assignment.subjects.map((item) => item.trim()).filter(Boolean),
+                isClassTeacher: assignment.isClassTeacher,
+              }));
 
-              const duplicateAssignment = teachers.some(
-                (teacher) =>
-                  teacher.id !== editingTeacherId &&
-                  teacher.classId === values.classId &&
-                  teacher.subjects.some((teacherSubject) =>
-                    cleanSubjects.some(
-                      (selectedSubject) =>
-                        teacherSubject.toLowerCase() ===
-                        selectedSubject.toLowerCase(),
-                    ),
+              const duplicateAssignment = teachers.some((teacher) => {
+                if (teacher.id === editingTeacherId) return false;
+                return cleanAssignments.some((selected) =>
+                  getTeacherAssignments(teacher).some(
+                    (existing) =>
+                      existing.classId === selected.classId &&
+                      existing.subjects.some((teacherSubject) =>
+                        selected.subjects.some(
+                          (selectedSubject) =>
+                            teacherSubject.toLowerCase() ===
+                            selectedSubject.toLowerCase(),
+                        ),
+                      ),
                   ),
-              );
+                );
+              });
 
               if (duplicateAssignment) {
                 setStatus(
@@ -299,14 +330,19 @@ export default function TeachersPage() {
                 setSubmitting(false);
                 return;
               }
-              const duplicateClassTeacher =
-                values.isClassTeacher &&
-                teachers.some(
-                  (teacher) =>
-                    teacher.id !== editingTeacherId &&
-                    teacher.classId === values.classId &&
-                    teacher.isClassTeacher,
-                );
+              const duplicateClassTeacher = teachers.some(
+                (teacher) =>
+                  teacher.id !== editingTeacherId &&
+                  cleanAssignments.some(
+                    (selected) =>
+                      selected.isClassTeacher &&
+                      getTeacherAssignments(teacher).some(
+                        (existing) =>
+                          existing.classId === selected.classId &&
+                          existing.isClassTeacher,
+                      ),
+                  ),
+              );
               if (duplicateClassTeacher) {
                 setStatus("This class already has a class teacher. Edit that teacher's assignment first.");
                 setSubmitting(false);
@@ -320,9 +356,7 @@ export default function TeachersPage() {
                 accountId: existingTeacher?.accountId,
                 name: cleanName,
                 email: cleanEmail,
-                classId: values.classId,
-                subjects: cleanSubjects,
-                isClassTeacher: values.isClassTeacher,
+                classAssignments: cleanAssignments,
                 ...(cleanPassword ? { password: cleanPassword } : {}),
               });
               if (accountResult.error) {
@@ -336,9 +370,10 @@ export default function TeachersPage() {
                 accountId: accountResult.id ?? existingTeacher?.accountId,
                 name: cleanName,
                 email: cleanEmail,
-                classId: values.classId,
-                subjects: cleanSubjects,
-                isClassTeacher: values.isClassTeacher,
+                classId: cleanAssignments[0]?.classId ?? "",
+                subjects: cleanAssignments[0]?.subjects ?? [],
+                isClassTeacher: cleanAssignments[0]?.isClassTeacher ?? false,
+                classAssignments: cleanAssignments,
                 portalPassword: cleanPassword || existingTeacher?.portalPassword,
               };
 
@@ -352,11 +387,7 @@ export default function TeachersPage() {
               setFormValues(null);
             }}
           >
-            {({ isSubmitting, status, values, setFieldValue }) => {
-              const selectedClass = classGroups.find(
-                (classGroup) => classGroup.id === values.classId,
-              );
-
+            {({ isSubmitting, status, setFieldValue, values }) => {
               return (
                 <Form
                   className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-cyan-300/20 bg-[#0b1830] p-6 shadow-2xl shadow-black/40"
@@ -371,7 +402,7 @@ export default function TeachersPage() {
                         {editingTeacherId ? "Manage teacher" : "Add new teacher"}
                       </h2>
                       <p className="mt-2 text-sm text-slate-400">
-                        A class and at least one of that class&apos;s subjects are required.
+                        Add one or more class assignments and choose which classes this teacher leads.
                       </p>
                     </div>
                     <button
@@ -427,71 +458,111 @@ export default function TeachersPage() {
                         {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
                       </ErrorMessage>
                     </label>
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <label className="text-sm font-medium text-slate-200">
-                        Class
-                        <Field
-                          as="select"
-                          className={fieldClass}
-                          name="classId"
-                          onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
-                            setFieldValue("classId", event.target.value);
-                            setFieldValue("subjects", []);
-                          }}
-                        >
-                          <option className="bg-slate-900" value="">
-                            Select a class
-                          </option>
-                          {classGroups.map((classGroup) => (
-                            <option className="bg-slate-900" key={classGroup.id} value={classGroup.id}>
-                              {classGroup.name} — Section {classGroup.section}
-                            </option>
-                          ))}
-                        </Field>
-                        <ErrorMessage name="classId">
-                          {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
-                        </ErrorMessage>
-                      </label>
-                      <label className="text-sm font-medium text-slate-200">
-                        Subjects
-                        <Field
-                          as="select"
-                          className={`${fieldClass} h-32 py-2 disabled:cursor-not-allowed disabled:opacity-50`}
-                          disabled={!selectedClass}
-                          multiple
-                          name="subjects"
-                        >
-                          {selectedClass ? (
-                            selectedClass.subjects.map((classSubject) => (
-                              <option className="bg-slate-900" key={classSubject} value={classSubject}>
-                                {classSubject}
-                              </option>
-                            ))
-                          ) : (
-                            <option className="bg-slate-900" value="">Select a class first</option>
-                          )}
-                        </Field>
-                        <span className="mt-1 block text-xs text-slate-500">
-                          Hold Ctrl (Windows) or Command (Mac) to select multiple.
-                        </span>
-                        <ErrorMessage name="subjects">
-                          {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
-                        </ErrorMessage>
-                      </label>
-                    </div>
-                    <label className="flex items-start gap-3 rounded-xl border border-white/10 bg-slate-950/25 p-4 text-sm text-slate-200">
-                      <Field
-                        className="mt-0.5 h-4 w-4 shrink-0 accent-cyan-300"
-                        name="isClassTeacher"
-                        type="checkbox"
-                      />
-                      <span>
-                        <span className="block font-semibold">Mark as class teacher</span>
-                        <span className="mt-1 block text-xs text-slate-400">
-                          Each class can have only one class teacher.
-                        </span>
-                      </span>
-                    </label>
+                    <FieldArray name="classAssignments">
+                      {({ push, remove }) => (
+                        <div className="space-y-4">
+                          {values.classAssignments.map((assignment, index) => {
+                            const selectedClass = classGroups.find(
+                              (classGroup) => classGroup.id === assignment.classId,
+                            );
+                            return (
+                              <section
+                                className="rounded-xl border border-white/10 bg-slate-950/25 p-4"
+                                key={index}
+                              >
+                                <div className="mb-3 flex items-center justify-between">
+                                  <p className="text-sm font-semibold text-cyan-100">
+                                    Class assignment {index + 1}
+                                  </p>
+                                  {values.classAssignments.length > 1 ? (
+                                    <button
+                                      className="text-xs font-semibold text-rose-200 hover:text-white"
+                                      onClick={() => remove(index)}
+                                      type="button"
+                                    >
+                                      Remove
+                                    </button>
+                                  ) : null}
+                                </div>
+                                <label className="block text-sm font-medium text-slate-200">
+                                  Class
+                                  <Field
+                                    as="select"
+                                    className={fieldClass}
+                                    name={`classAssignments.${index}.classId`}
+                                    onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
+                                      setFieldValue(`classAssignments.${index}.classId`, event.target.value);
+                                      setFieldValue(`classAssignments.${index}.subjects`, []);
+                                    }}
+                                  >
+                                    <option className="bg-slate-900" value="">Select a class</option>
+                                    {classGroups.map((classGroup) => (
+                                      <option className="bg-slate-900" key={classGroup.id} value={classGroup.id}>
+                                        {classGroup.name} — Section {classGroup.section}
+                                      </option>
+                                    ))}
+                                  </Field>
+                                  <ErrorMessage name={`classAssignments.${index}.classId`}>
+                                    {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                                  </ErrorMessage>
+                                </label>
+                                <label className="mt-4 block text-sm font-medium text-slate-200">
+                                  Subjects
+                                  <Field
+                                    as="select"
+                                    className={`${fieldClass} h-28 py-2 disabled:cursor-not-allowed disabled:opacity-50`}
+                                    disabled={!selectedClass}
+                                    multiple
+                                    name={`classAssignments.${index}.subjects`}
+                                    onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
+                                      setFieldValue(
+                                        `classAssignments.${index}.subjects`,
+                                        Array.from(event.currentTarget.selectedOptions, (option) => option.value),
+                                      );
+                                    }}
+                                  >
+                                    {selectedClass?.subjects.map((classSubject) => (
+                                      <option className="bg-slate-900" key={classSubject} value={classSubject}>
+                                        {classSubject}
+                                      </option>
+                                    ))}
+                                  </Field>
+                                  <span className="mt-1 block text-xs text-slate-500">
+                                    Hold Ctrl (Windows) or Command (Mac) to select multiple.
+                                  </span>
+                                  <ErrorMessage name={`classAssignments.${index}.subjects`}>
+                                    {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                                  </ErrorMessage>
+                                </label>
+                                <label className="mt-4 flex items-start gap-3 rounded-xl border border-white/10 bg-slate-950/25 p-3 text-sm text-slate-200">
+                                  <Field
+                                    className="mt-0.5 h-4 w-4 shrink-0 accent-cyan-300"
+                                    name={`classAssignments.${index}.isClassTeacher`}
+                                    type="checkbox"
+                                  />
+                                  <span>
+                                    <span className="block font-semibold">Appoint as class teacher</span>
+                                    <span className="mt-1 block text-xs text-slate-400">
+                                      Each class can have only one class teacher.
+                                    </span>
+                                  </span>
+                                </label>
+                              </section>
+                            );
+                          })}
+                          <ErrorMessage name="classAssignments">
+                            {(message) => <span className="block text-xs text-rose-300" role="alert">{message}</span>}
+                          </ErrorMessage>
+                          <button
+                            className="rounded-lg border border-cyan-300/30 px-3 py-2 text-sm font-semibold text-cyan-100 hover:bg-cyan-300/10"
+                            onClick={() => push({ classId: "", subjects: [], isClassTeacher: false })}
+                            type="button"
+                          >
+                            + Add another class
+                          </button>
+                        </div>
+                      )}
+                    </FieldArray>
                   </div>
 
                   {status ? (

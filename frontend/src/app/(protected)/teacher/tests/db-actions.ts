@@ -14,6 +14,8 @@ import { AccountModel } from "@backend/models/account.model";
 import { resolveLocationLabel } from "@backend/services/auth.service";
 import { SchoolAdminModel } from "@backend/models/school-admin.model";
 import { calculateAssessmentScore } from "@/lib/assessment-scoring";
+import { getDefaultPlatformSettings } from "@/lib/platform-settings";
+import { PlatformSettingsModel } from "@backend/models/platform-settings.model";
 
 const assessmentSchema = z.object({
   id: z.string().min(1),
@@ -107,9 +109,19 @@ export async function loadTeacherAssignmentContext() {
   if (!account || account.role !== "teacher" || !assignment) {
     return { error: "Your class and subject assignment could not be found.", teacher: null, classes: [] };
   }
-  const classGroup = storedClasses.find((item) => item.id === assignment.classId);
-  if (!classGroup) {
-    return { error: "Your assigned class could not be found in your school.", teacher: null, classes: [] };
+  const classes = assignment.classAssignments.flatMap((classAssignment) => {
+    const classGroup = storedClasses.find((item) => item.id === classAssignment.classId);
+    if (!classGroup) return [];
+    return [{
+      id: classAssignment.classId,
+      name: String(classGroup.name ?? ""),
+      section: String(classGroup.section ?? ""),
+      subjects: classAssignment.subjects,
+      isClassTeacher: classAssignment.isClassTeacher,
+    }];
+  });
+  if (!classes.length) {
+    return { error: "Your assigned classes could not be found in your school.", teacher: null, classes: [] };
   }
   return {
     error: null,
@@ -120,15 +132,9 @@ export async function loadTeacherAssignmentContext() {
       email: account.email,
       classId: assignment.classId,
       subjects: assignment.subjects,
+      classAssignments: assignment.classAssignments,
     },
-    classes: [{
-      id: assignment.classId,
-      name: String(classGroup.name ?? ""),
-      section: String(classGroup.section ?? ""),
-      subjects: Array.isArray(classGroup.subjects)
-        ? classGroup.subjects.map(String)
-        : [],
-    }],
+    classes,
   };
 }
 
@@ -153,12 +159,15 @@ export async function saveTeacherAssessment(input: unknown) {
     session.user.id,
     session.user.schoolId,
   );
+  const matchingAssignment = assignment?.classAssignments.find(
+    (classAssignment) =>
+      classAssignment.classId === parsed.data.classId &&
+      classAssignment.subjects.some(
+        (subject) => subject.toLowerCase() === parsed.data.subject.toLowerCase(),
+      ),
+  );
   if (
-    !assignment ||
-    parsed.data.classId !== assignment.classId ||
-    !assignment.subjects.some(
-      (subject) => subject.toLowerCase() === parsed.data.subject.toLowerCase(),
-    )
+    !assignment || !matchingAssignment
   ) {
     return { error: "This class or subject is not assigned to your account." };
   }
@@ -178,7 +187,7 @@ export async function saveTeacherAssessment(input: unknown) {
   ) {
     return { error: "This assessment cannot be updated from your current assignment." };
   }
-  const canonicalSubject = assignment.subjects.find(
+  const canonicalSubject = matchingAssignment.subjects.find(
     (subject) => subject.toLowerCase() === parsed.data.subject.toLowerCase(),
   );
   await database.collection("teacher_assessments").updateOne(
@@ -231,8 +240,6 @@ export async function deleteTeacherAssessment(input: unknown) {
     id: parsed.data.id,
     schoolId: session.user.schoolId,
     teacherId: session.user.id,
-    classId: assignment?.classId,
-    subject: { $in: assignment?.subjects },
   });
   await database.collection("teacher_mcqs").deleteMany({
     assessmentId: parsed.data.id,
@@ -265,11 +272,14 @@ export async function loadTeacherAssessments() {
     {
       schoolId: session.user.schoolId,
       teacherId: session.user.id,
-      classId: assignment.classId,
-      subject: { $in: assignment.subjects },
+      classId: { $in: assignment.classAssignments.map((item) => item.classId) },
+      subject: { $in: [...new Set(assignment.classAssignments.flatMap((item) => item.subjects))] },
     },
   ).sort({ createdAtDocument: -1 }).toArray();
-  const assessmentIds = assessments.map((assessment) => String(assessment.id));
+  const accessibleAssessments = assessments.filter((assessment) =>
+    teacherCanAccessAssessment(assignment, assessment),
+  );
+  const assessmentIds = accessibleAssessments.map((assessment) => String(assessment.id));
   const attemptCounts = assessmentIds.length
     ? await database.collection("teacher_assessment_attempts").aggregate<{
         _id: string;
@@ -290,7 +300,7 @@ export async function loadTeacherAssessments() {
 
   return {
     error: null,
-    assessments: assessments.map((assessment) => ({
+    assessments: accessibleAssessments.map((assessment) => ({
       id: String(assessment.id),
       title: String(assessment.title),
       classId: String(assessment.classId),
@@ -349,8 +359,8 @@ export async function activateTeacherAssessment(input: unknown) {
     {
       schoolId: session.user.schoolId,
       teacherId: session.user.id,
-      classId: assignment?.classId,
-      subject: { $in: assignment?.subjects },
+      classId: assessment?.classId,
+      subject: assessment?.subject,
     },
     { $set: { active: false } },
   );
@@ -673,6 +683,10 @@ export async function loadTeacherScoreReport(input: unknown) {
   }
 
   const database = await getDatabase();
+  const platformSettings = await new PlatformSettingsModel(database).get();
+  const passingPercentage =
+    platformSettings?.passingPercentage ??
+    getDefaultPlatformSettings().passingPercentage;
   const assessment = await database.collection("teacher_assessments").findOne({
     id: parsed.data.assessmentId,
     schoolId: session.user.schoolId,
@@ -968,6 +982,7 @@ export async function loadTeacherScoreReport(input: unknown) {
         typeof assessment.subjectiveMaximumMarks === "number"
           ? assessment.subjectiveMaximumMarks
           : 0,
+      passingPercentage,
     },
     attempts: reportRows,
     allAssessments: allAssessments.map((item) => ({

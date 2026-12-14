@@ -116,13 +116,20 @@ export default function TeacherTestsPage() {
     };
   }, []);
 
-  const assignedClass = classes.find((item) => item.id === formValues.classId);
+  const selectedClassAssignment = teacher?.classAssignments?.find(
+    (assignment) => assignment.classId === formValues.classId,
+  );
   const teacherAssessments = assessments.filter(
     (assessment) =>
       Boolean(
         teacher &&
-          assessment.classId === teacher.classId &&
-          teacher.subjects.includes(assessment.subject),
+          (teacher.classAssignments?.some(
+            (assignment) =>
+              assignment.classId === assessment.classId &&
+              assignment.subjects.includes(assessment.subject),
+          ) ??
+            (assessment.classId === teacher.classId &&
+              teacher.subjects.includes(assessment.subject))),
       ),
   );
 
@@ -174,8 +181,11 @@ export default function TeacherTestsPage() {
 
           if (
             !teacher ||
-            values.classId !== teacher.classId ||
-            !teacher.subjects.includes(values.subject)
+            !teacher.classAssignments?.some(
+              (assignment) =>
+                assignment.classId === values.classId &&
+                assignment.subjects.includes(values.subject),
+            )
           ) {
             setStatus("Choose your assigned class and one of its subjects.");
             setSubmitting(false);
@@ -278,7 +288,11 @@ export default function TeacherTestsPage() {
                   }}
                 >
                   <option className="bg-slate-900" value="">Select class</option>
-                  {teacher && assignedClass ? <option className="bg-slate-900" value={assignedClass.id}>{assignedClass.name} — Section {assignedClass.section}</option> : null}
+                  {classes.map((classGroup) => (
+                    <option className="bg-slate-900" key={classGroup.id} value={classGroup.id}>
+                      {classGroup.name} — Section {classGroup.section}
+                    </option>
+                  ))}
                 </Field>
                 <ErrorMessage name="classId">
                   {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
@@ -288,7 +302,7 @@ export default function TeacherTestsPage() {
                 Assigned subject
                 <Field as="select" className={fieldClass} name="subject">
                   <option className="bg-slate-900" value="">Select subject</option>
-                  {teacher?.classId === values.classId ? teacher.subjects.map((item) => <option className="bg-slate-900" key={item} value={item}>{item}</option>) : null}
+                  {selectedClassAssignment?.subjects.map((item) => <option className="bg-slate-900" key={item} value={item}>{item}</option>)}
                 </Field>
                 <ErrorMessage name="subject">
                   {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}

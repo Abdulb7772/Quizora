@@ -41,9 +41,9 @@ async function getAttendanceScope(classId: string) {
     session.user.id,
     session.user.schoolId,
   );
-  if (!assignment || assignment.classId !== classId) {
+  if (!assignment?.classAssignments.some((item) => item.classId === classId)) {
     return {
-      error: "You can only manage attendance for your assigned class.",
+      error: "You can only manage attendance for a class assigned to you.",
       session: null,
       database: null,
       students: [],
@@ -251,11 +251,12 @@ export async function loadTeacherAttendanceHistory() {
   }
   const records = await database.collection("teacher_class_attendance").find({
     schoolId: session.user.schoolId,
-    classId: assignment.classId,
+    classId: { $in: assignment.classAssignments.map((item) => item.classId) },
   }).sort({ date: -1 }).limit(730).toArray();
   return {
     error: null,
     records: records.map((record) => ({
+      classId: String(record.classId),
       date: String(record.date),
       savedAt:
         record.savedAt instanceof Date

@@ -103,8 +103,8 @@ export async function saveTeacherMcqs(input: unknown) {
       id: { $in: assessmentIds },
       schoolId,
       teacherId: session.user.id,
-      classId: assignment.classId,
-      subject: { $in: assignment.subjects },
+      classId: { $in: assignment.classAssignments.map((item) => item.classId) },
+      subject: { $in: [...new Set(assignment.classAssignments.flatMap((item) => item.subjects))] },
     },
     { projection: { id: 1, classId: 1, subject: 1 } },
   ).toArray();
@@ -219,15 +219,18 @@ export async function loadTeacherMcqs() {
   if (!assignment) {
     return { error: "Your class and subject assignment could not be found.", mcqs: [] };
   }
-  const assessments = await database.collection("teacher_assessments").find(
+  const queriedAssessments = await database.collection("teacher_assessments").find(
     {
       schoolId: session.user.schoolId,
       teacherId: session.user.id,
-      classId: assignment.classId,
-      subject: { $in: assignment.subjects },
+      classId: { $in: assignment.classAssignments.map((item) => item.classId) },
+      subject: { $in: [...new Set(assignment.classAssignments.flatMap((item) => item.subjects))] },
     },
     { projection: { id: 1 } },
   ).toArray();
+  const assessments = queriedAssessments.filter((assessment) =>
+    teacherCanAccessAssessment(assignment, assessment),
+  );
   const assessmentIds = assessments.map((assessment) => String(assessment.id));
   const mcqs = await database.collection("teacher_mcqs").find(
     {
