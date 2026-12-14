@@ -62,3 +62,20 @@ export function teacherCanAccessAssessment(
       ),
   );
 }
+
+export function teacherCanViewAssessmentScores(
+  assignment: TeacherAssignment | null,
+  assessment: Record<string, unknown> | null,
+) {
+  if (!assignment || !assessment || typeof assessment.classId !== "string") {
+    return false;
+  }
+  return (
+    teacherCanAccessAssessment(assignment, assessment) ||
+    assignment.classAssignments.some(
+      (classAssignment) =>
+        classAssignment.classId === assessment.classId &&
+        classAssignment.isClassTeacher,
+    )
+  );
+}

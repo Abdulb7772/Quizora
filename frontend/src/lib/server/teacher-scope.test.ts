@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { teacherCanAccessAssessment } from "./teacher-scope";
+import {
+  teacherCanAccessAssessment,
+  teacherCanViewAssessmentScores,
+} from "./teacher-scope";
 
 describe("teacher assignment scope", () => {
   const assignment = {
@@ -26,6 +29,22 @@ describe("teacher assignment scope", () => {
       teacherCanAccessAssessment(assignment, {
         classId: "class-a",
         subject: "Science",
+      }),
+    ).toBe(false);
+  });
+
+  it("allows class teachers to view scores in subjects they do not teach", () => {
+    const assessment = { classId: "class-a", subject: "Science" };
+
+    expect(teacherCanAccessAssessment(assignment, assessment)).toBe(false);
+    expect(teacherCanViewAssessmentScores(assignment, assessment)).toBe(true);
+  });
+
+  it("does not grant class-wide score access to classes they do not lead", () => {
+    expect(
+      teacherCanViewAssessmentScores(assignment, {
+        classId: "class-b",
+        subject: "Math",
       }),
     ).toBe(false);
   });

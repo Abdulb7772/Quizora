@@ -15,9 +15,11 @@ type AssessmentOption = {
   title: string;
   subject: string;
   kind: "test" | "paper";
+  classId: string;
   marksPerQuestion: number;
   subjectiveMaximumMarks: number;
   passingPercentage?: number;
+  canGrade?: boolean;
 };
 
 type ScoreRow = {
@@ -39,6 +41,8 @@ type ScoreRow = {
   testScores: Array<{
     assessmentId: string;
     title: string;
+    subject: string;
+    kind: "test" | "paper";
     attempts: number;
     mcqScore: number;
     subjectiveMarks: number;
@@ -52,7 +56,12 @@ type ScoreRow = {
   allTestsPosition: number;
 };
 
-type AssessmentColumn = { id: string; title: string };
+type AssessmentColumn = {
+  id: string;
+  title: string;
+  subject: string;
+  kind: "test" | "paper";
+};
 
 const fieldClass =
   "mt-2 h-11 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 text-white";
@@ -70,6 +79,7 @@ export default function TeacherScoresPage() {
   const [allAssessments, setAllAssessments] = useState<AssessmentColumn[]>([]);
   const [savingSubjectiveId, setSavingSubjectiveId] = useState("");
   const [subjectiveInputs, setSubjectiveInputs] = useState<Record<string, string>>({});
+  const [downloadingKind, setDownloadingKind] = useState<"test" | "paper" | "">("");
 
   useEffect(() => {
     let cancelled = false;
@@ -85,6 +95,7 @@ export default function TeacherScoresPage() {
         const options = result.assessments.map((assessment) => ({
           id: assessment.id,
           title: assessment.title,
+          classId: assessment.classId,
           subject: assessment.subject,
           kind: assessment.kind,
           marksPerQuestion: assessment.marksPerQuestion ?? 1,
@@ -171,194 +182,304 @@ export default function TeacherScoresPage() {
     return () => window.clearTimeout(timeout);
   }, [refreshScores]);
 
-  const downloadPdf = () => {
+  const downloadCompletePdf = async (kind: "test" | "paper") => {
     if (!selectedAssessment) return;
-    const document = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-    const left = 12;
-    const pageWidth = document.internal.pageSize.getWidth();
-    const pageHeight = document.internal.pageSize.getHeight();
-    const tests = allAssessments.length
-      ? allAssessments
-      : [{ id: selectedAssessment.id, title: selectedAssessment.title }];
-    const rollWidth = 24;
-    const nameWidth = 38;
-    const overallWidth = 48;
-    const availableTestWidth =
-      pageWidth - 2 * left - rollWidth - nameWidth - overallWidth;
-    const testsPerPage = Math.max(1, Math.floor(availableTestWidth / 48));
-    const passingPercentage = selectedAssessment.passingPercentage ?? 40;
-    const testGroups = Array.from(
-      { length: Math.ceil(tests.length / testsPerPage) },
-      (_, index) => tests.slice(index * testsPerPage, (index + 1) * testsPerPage),
-    );
-    const firstHeaderHeight = 9;
-    const secondHeaderHeight = 9;
-    const rowHeight = 10;
-    let y = 40;
-    let testWidth = 0;
-    let fontSize = 7;
-    const drawPageHeader = (
-      pageTests: AssessmentColumn[],
-      groupIndex: number,
-      pageWithinGroup: number,
-    ) => {
-      const groupStart = groupIndex * testsPerPage + 1;
-      const groupEnd = Math.min(groupStart + pageTests.length - 1, tests.length);
-      document.setFillColor(8, 24, 48);
-      document.rect(0, 0, pageWidth, 25, "F");
-      document.setTextColor(250, 190, 20);
-      document.setFont("helvetica", "bold");
-      document.setFontSize(17);
-      document.text(`Quiz Marks - ${selectedAssessment.subject}`, left, 16);
-      document.setTextColor(51, 65, 85);
-      document.setFont("helvetica", "normal");
-      document.setFontSize(8);
-      const pageLabel =
-        testGroups.length > 1 || pageWithinGroup > 1
-          ? `Assessments ${groupStart}-${groupEnd} of ${tests.length} · Page ${pageWithinGroup}`
-          : `${selectedAssessment.title} · ${selectedAssessment.kind}`;
-      document.text(
-        `${pageLabel} · Date filter: ${fromDate || "Any"} to ${toDate || "Any"} · Failed: below ${passingPercentage}%`,
-        left,
-        32,
-      );
+    setDownloadingKind(kind);
+    setError("");
+    try {
+      const report = await loadTeacherScoreReport({
+        assessmentId,
+        completeKind: kind,
+      });
+      if (report.error || !report.assessment) {
+        setError(report.error ?? "Could not load complete scores.");
+        return;
+      }
+      const schoolDetails = report.school;
+      const classDetails = report.classDetails;
+      if (!schoolDetails || !classDetails || !report.allAssessments.length) {
+        setError("School, class, or assessment details are unavailable for this PDF.");
+        return;
+      }
 
-      testWidth = availableTestWidth / (pageTests.length * 2);
-      fontSize = Math.max(5.5, Math.min(7, testWidth * 0.3));
+      const assessments = report.allAssessments;
+      const pageWidth = 297;
+      const pageHeight = 210;
+      const left = 10;
       const tableWidth = pageWidth - 2 * left;
-      const tableTop = y;
-      document.setFillColor(255, 235, 235);
-      document.rect(left, tableTop, tableWidth, firstHeaderHeight + secondHeaderHeight, "F");
-      document.setDrawColor(203, 213, 225);
-      document.setLineWidth(0.25);
+      const rollWidth = 20;
+      const nameWidth = 36;
+      const overallWidths = [17, 15, 15];
+      const overallWidth = overallWidths.reduce((sum, width) => sum + width, 0);
+      const availableAssessmentWidth =
+        pageWidth - 2 * left - rollWidth - nameWidth - overallWidth;
+      const assessmentsPerPage = Math.max(
+        1,
+        Math.floor(availableAssessmentWidth / 38),
+      );
+      const assessmentGroups = Array.from(
+        { length: Math.ceil(assessments.length / assessmentsPerPage) },
+        (_, index) =>
+          assessments.slice(
+            index * assessmentsPerPage,
+            (index + 1) * assessmentsPerPage,
+          ),
+      );
+      const firstHeaderHeight = 9;
+      const secondHeaderHeight = 9;
+      const rowHeight = 9;
+      const passingPercentage = report.assessment.passingPercentage ?? 40;
+      const document = new jsPDF({
+        orientation: "landscape",
+        unit: "mm",
+        format: "a4",
+      });
+      let y = 53;
+      let assessmentColumnWidth = 0;
+      let fontSize = 7;
+      const subjectNames = [...new Set(assessments.map((item) => item.subject))];
+      const reportSubject =
+        subjectNames.length === 1
+          ? subjectNames[0]
+          : `All subjects · ${classDetails.name}`;
+      const reportType = kind === "test" ? "TEST" : "PAPER";
 
-      const mergedHeaderHeight = firstHeaderHeight + secondHeaderHeight;
-      document.rect(left, tableTop, rollWidth, mergedHeaderHeight);
-      document.rect(left + rollWidth, tableTop, nameWidth, mergedHeaderHeight);
-      document.setTextColor(8, 24, 48);
-      document.setFont("helvetica", "bold");
-      document.setFontSize(fontSize);
-      document.text("Roll No.", left + 2, tableTop + 10);
-      document.text("Student", left + rollWidth + 2, tableTop + 10);
-      let x = left + rollWidth + nameWidth;
-      for (const test of pageTests) {
-        document.rect(x, tableTop, testWidth * 2, firstHeaderHeight);
-        document.rect(x, tableTop + firstHeaderHeight, testWidth, secondHeaderHeight);
-        document.rect(
-          x + testWidth,
-          tableTop + firstHeaderHeight,
-          testWidth,
-          secondHeaderHeight,
-        );
-        document.text(
-          document.splitTextToSize(test.title, testWidth * 2 - 3),
-          x + 1.5,
-          tableTop + 6,
-          { maxWidth: testWidth * 2 - 3 },
-        );
+      const drawPageHeader = (
+        pageAssessments: AssessmentColumn[],
+        groupIndex: number,
+        pageWithinGroup: number,
+      ) => {
+        const topBandHeight = 27;
+        document.setFillColor(8, 24, 48);
+        document.rect(0, 0, pageWidth, topBandHeight, "F");
+        if (schoolDetails.logoDataUrl) {
+          try {
+            document.addImage(schoolDetails.logoDataUrl, "PNG", left, 4, 19, 19);
+          } catch (logoError) {
+            console.error("School logo could not be added to score PDF:", logoError);
+          }
+        }
+        const schoolTextX = schoolDetails.logoDataUrl ? left + 25 : left;
+        document.setFont("helvetica", "bold");
+        document.setFontSize(15);
+        document.setTextColor(250, 190, 20);
+        document.text(schoolDetails.name, schoolTextX, 12);
+        const schoolContact = [
+          schoolDetails.contactPhone,
+          schoolDetails.contactEmail,
+        ].filter(Boolean).join(" · ");
+        if (schoolContact) {
+          document.setFont("helvetica", "normal");
+          document.setFontSize(7);
+          document.setTextColor(226, 232, 240);
+          document.text(
+            document.splitTextToSize(schoolContact, pageWidth - schoolTextX - left),
+            schoolTextX,
+            20,
+          );
+        }
+
+        document.setFont("helvetica", "bold");
+        document.setFontSize(14);
+        document.setTextColor(8, 24, 48);
+        document.text(reportSubject, left, 36);
+        document.setFontSize(9);
+        document.text(reportType, pageWidth - left, 36, { align: "right" });
         document.setFont("helvetica", "normal");
-        document.setFontSize(Math.max(5, fontSize - 0.5));
-        document.text("MCQ + Subj.", x + 1, tableTop + firstHeaderHeight + 6);
-        document.text("Score / Max", x + testWidth + 1, tableTop + firstHeaderHeight + 6);
+        document.setFontSize(7);
+        document.setTextColor(71, 85, 105);
+        document.text(
+          `${classDetails.name} · Section ${classDetails.section}`,
+          left,
+          43,
+        );
+        if (assessmentGroups.length > 1 || pageWithinGroup > 1) {
+          const groupStart = groupIndex * assessmentsPerPage + 1;
+          const groupEnd = Math.min(
+            groupStart + pageAssessments.length - 1,
+            assessments.length,
+          );
+          document.text(
+            `Assessments ${groupStart}-${groupEnd} of ${assessments.length} · Page ${pageWithinGroup}`,
+            pageWidth - left,
+            43,
+            { align: "right" },
+          );
+        }
+
+        assessmentColumnWidth =
+          availableAssessmentWidth / (pageAssessments.length * 2);
+        fontSize = Math.max(5.5, Math.min(7, assessmentColumnWidth * 0.3));
+        const tableTop = y;
+        const mergedHeaderHeight = firstHeaderHeight + secondHeaderHeight;
+        document.setFillColor(255, 235, 235);
+        document.rect(left, tableTop, tableWidth, mergedHeaderHeight, "F");
+        document.setDrawColor(203, 213, 225);
+        document.setLineWidth(0.25);
+        document.rect(left, tableTop, rollWidth, mergedHeaderHeight);
+        document.rect(left + rollWidth, tableTop, nameWidth, mergedHeaderHeight);
+        document.setTextColor(8, 24, 48);
         document.setFont("helvetica", "bold");
         document.setFontSize(fontSize);
-        x += testWidth * 2;
-      }
-      const overallSubWidth = overallWidth / 2;
-      document.rect(x, tableTop, overallWidth, firstHeaderHeight);
-      document.rect(x, tableTop + firstHeaderHeight, overallSubWidth, secondHeaderHeight);
-      document.rect(
-        x + overallSubWidth,
-        tableTop + firstHeaderHeight,
-        overallSubWidth,
-        secondHeaderHeight,
-      );
-      document.text("Overall", x + 2, tableTop + 6);
-      document.setFont("helvetica", "normal");
-      document.setFontSize(Math.max(5, fontSize - 0.5));
-      document.text("Score / Max", x + 1, tableTop + firstHeaderHeight + 6);
-      document.text("% / Rank", x + overallSubWidth + 1, tableTop + firstHeaderHeight + 6);
-      document.setFont("helvetica", "normal");
-      document.setTextColor(15, 23, 42);
-      y = tableTop + mergedHeaderHeight;
-    };
-
-    for (const [groupIndex, pageTests] of testGroups.entries()) {
-      let pageWithinGroup = 1;
-      if (groupIndex > 0) document.addPage("a4", "landscape");
-      drawPageHeader(pageTests, groupIndex, pageWithinGroup);
-      for (const [index, row] of rows.entries()) {
-        if (y + rowHeight > pageHeight - 8) {
-          document.addPage("a4", "landscape");
-          pageWithinGroup += 1;
-          y = 40;
-          drawPageHeader(pageTests, groupIndex, pageWithinGroup);
-        }
-        const failed = row.allTestsPercentage < passingPercentage;
-        if (failed) {
-          document.setFillColor(254, 205, 211);
-        } else if (index % 2 === 0) {
-          document.setFillColor(248, 250, 252);
-        } else {
-          document.setFillColor(255, 255, 255);
-        }
-        document.rect(left, y, pageWidth - 2 * left, rowHeight, "F");
-        document.setDrawColor(226, 232, 240);
-        document.line(left, y + rowHeight, pageWidth - left, y + rowHeight);
-        document.setFontSize(fontSize);
-        document.setTextColor(failed ? 127 : 20, failed ? 29 : 30, failed ? 29 : 45);
-        document.text(
-          document.splitTextToSize(row.rollNumber || "—", rollWidth - 3),
-          left + 1.5,
-          y + 6,
-          { maxWidth: rollWidth - 3 },
-        );
-        document.text(
-          document.splitTextToSize(row.name, nameWidth - 3),
-          left + rollWidth + 1.5,
-          y + 6,
-          { maxWidth: nameWidth - 3 },
-        );
+        document.text("Roll No.", left + 2, tableTop + 10);
+        document.text("Student", left + rollWidth + 2, tableTop + 10);
         let x = left + rollWidth + nameWidth;
-        for (const test of pageTests) {
-          const score = row.testScores.find((item) => item.assessmentId === test.id);
+        for (const assessment of pageAssessments) {
+          document.rect(x, tableTop, assessmentColumnWidth * 2, firstHeaderHeight);
+          document.rect(
+            x,
+            tableTop + firstHeaderHeight,
+            assessmentColumnWidth,
+            secondHeaderHeight,
+          );
+          document.rect(
+            x + assessmentColumnWidth,
+            tableTop + firstHeaderHeight,
+            assessmentColumnWidth,
+            secondHeaderHeight,
+          );
+          const columnTitle = subjectNames.length > 1
+            ? `${assessment.subject} · ${assessment.title}`
+            : assessment.title;
           document.text(
-            score ? `${score.mcqScore} + ${score.subjectiveMarks}` : "Absent",
+            document.splitTextToSize(columnTitle, assessmentColumnWidth * 2 - 3),
             x + 1.5,
-            y + 6,
-            { maxWidth: testWidth - 3 },
+            tableTop + 6,
+            { maxWidth: assessmentColumnWidth * 2 - 3 },
           );
+          document.setFont("helvetica", "normal");
+          document.setFontSize(Math.max(5, fontSize - 0.5));
+          document.text("MCQ + Subj.", x + 1, tableTop + firstHeaderHeight + 6);
           document.text(
-            score ? `${score.score} / ${score.totalMarks}` : "0",
-            x + testWidth + 1.5,
-            y + 6,
-            { maxWidth: testWidth - 3 },
+            "Score / Max",
+            x + assessmentColumnWidth + 1,
+            tableTop + firstHeaderHeight + 6,
           );
-          x += testWidth * 2;
+          document.setFont("helvetica", "bold");
+          document.setFontSize(fontSize);
+          x += assessmentColumnWidth * 2;
         }
-        const overallSubWidth = overallWidth / 2;
+        document.rect(x, tableTop, overallWidth, firstHeaderHeight);
+        let overallX = x;
+        for (const [index, width] of overallWidths.entries()) {
+          document.rect(
+            overallX,
+            tableTop + firstHeaderHeight,
+            width,
+            secondHeaderHeight,
+          );
+          if (index > 0) {
+            document.line(overallX, tableTop, overallX, tableTop + firstHeaderHeight);
+          }
+          overallX += width;
+        }
+        document.text("Overall", x + 2, tableTop + 6);
+        document.setFont("helvetica", "normal");
+        document.setFontSize(Math.max(5, fontSize - 0.5));
+        document.text("Score / Max", x + 1, tableTop + firstHeaderHeight + 6);
         document.text(
-          `${row.allTestsScore} / ${row.allTestsTotalMarks}`,
-          x + 1.5,
-          y + 6,
-          { maxWidth: overallSubWidth - 3 },
+          "%",
+          x + overallWidths[0] + 1,
+          tableTop + firstHeaderHeight + 6,
         );
         document.text(
-          `${row.allTestsPercentage}% / #${row.allTestsPosition}`,
-          x + overallSubWidth + 1.5,
-          y + 6,
-          { maxWidth: overallSubWidth - 3 },
+          "Position",
+          x + overallWidths[0] + overallWidths[1] + 1,
+          tableTop + firstHeaderHeight + 6,
         );
-        y += rowHeight;
-      }
-    }
+        document.setFont("helvetica", "normal");
+        document.setTextColor(15, 23, 42);
+        y = tableTop + mergedHeaderHeight;
+      };
 
-    const filename = selectedAssessment.title
-      .trim()
-      .replace(/[^a-z0-9]+/gi, "-")
-      .replace(/^-|-$/g, "")
-      .toLowerCase();
-    document.save(`${filename || "assessment"}-grading-list.pdf`);
+      for (const [groupIndex, pageAssessments] of assessmentGroups.entries()) {
+        let pageWithinGroup = 1;
+        if (groupIndex > 0) document.addPage("a4", "landscape");
+        drawPageHeader(pageAssessments, groupIndex, pageWithinGroup);
+        for (const [index, row] of report.attempts.entries()) {
+          if (y + rowHeight > pageHeight - 7) {
+            document.addPage("a4", "landscape");
+            pageWithinGroup += 1;
+            y = 53;
+            drawPageHeader(pageAssessments, groupIndex, pageWithinGroup);
+          }
+          const failed = row.allTestsPercentage < passingPercentage;
+          document.setFillColor(
+            failed ? 254 : index % 2 === 0 ? 248 : 255,
+            failed ? 205 : index % 2 === 0 ? 250 : 255,
+            failed ? 211 : index % 2 === 0 ? 252 : 255,
+          );
+          document.rect(left, y, tableWidth, rowHeight, "F");
+          document.setDrawColor(226, 232, 240);
+          document.line(left, y + rowHeight, pageWidth - left, y + rowHeight);
+          document.setFontSize(fontSize);
+          document.setTextColor(
+            failed ? 127 : 20,
+            failed ? 29 : 30,
+            failed ? 29 : 45,
+          );
+          document.text(row.rollNumber || "—", left + 1.5, y + 6, {
+            maxWidth: rollWidth - 3,
+          });
+          document.text(row.name, left + rollWidth + 1.5, y + 6, {
+            maxWidth: nameWidth - 3,
+          });
+          let scoreX = left + rollWidth + nameWidth;
+          for (const assessment of pageAssessments) {
+            const score = row.testScores.find(
+              (item) => item.assessmentId === assessment.id,
+            );
+            document.text(
+              score ? `${score.mcqScore} + ${score.subjectiveMarks}` : "Absent",
+              scoreX + 1.5,
+              y + 6,
+              { maxWidth: assessmentColumnWidth - 3 },
+            );
+            document.text(
+              score ? `${score.score} / ${score.totalMarks}` : "0",
+              scoreX + assessmentColumnWidth + 1.5,
+              y + 6,
+              { maxWidth: assessmentColumnWidth - 3 },
+            );
+            scoreX += assessmentColumnWidth * 2;
+          }
+          document.text(
+            `${row.allTestsScore} / ${row.allTestsTotalMarks}`,
+            scoreX + 1.5,
+            y + 6,
+            { maxWidth: overallWidths[0] - 3 },
+          );
+          document.text(`${row.allTestsPercentage}%`, scoreX + overallWidths[0] + 1.5, y + 6, {
+            maxWidth: overallWidths[1] - 3,
+          });
+          document.text(
+            `#${row.allTestsPosition}`,
+            scoreX + overallWidths[0] + overallWidths[1] + 1.5,
+            y + 6,
+            { maxWidth: overallWidths[2] - 3 },
+          );
+          y += rowHeight;
+        }
+      }
+
+      const scopeName = classDetails.name
+        .trim()
+        .replace(/[^a-z0-9]+/gi, "-")
+        .replace(/^-|-$/g, "")
+        .toLowerCase();
+      document.save(
+        `${scopeName || "class"}-${kind === "test" ? "test-series" : "papers"}-scores.pdf`,
+      );
+    } catch (downloadError) {
+      console.error("Complete score PDF could not be generated:", downloadError);
+      setError(
+        downloadError instanceof Error
+          ? `Could not generate the complete PDF: ${downloadError.message}`
+          : "Could not generate the complete PDF.",
+      );
+    } finally {
+      setDownloadingKind("");
+    }
   };
 
   const saveSubjectiveMarks = async (row: ScoreRow) => {
@@ -401,7 +522,7 @@ export default function TeacherScoresPage() {
           </p>
           <h1 className="mt-2 text-3xl font-semibold text-white">Student scores</h1>
           <p className="mt-2 text-slate-400">
-            Review every recorded student attempt and filter results by submission date.
+            Review assessment scores. Class teachers can view every subject for their assigned classes.
           </p>
         </div>
         <Link
@@ -423,7 +544,7 @@ export default function TeacherScoresPage() {
             <option value="">Select assessment</option>
             {assessments.map((assessment) => (
               <option key={assessment.id} value={assessment.id}>
-                {assessment.title}
+                {assessment.subject} · {assessment.title} · {assessment.kind}
               </option>
             ))}
           </select>
@@ -448,16 +569,35 @@ export default function TeacherScoresPage() {
             value={toDate}
           />
         </label>
-        <div className="flex items-end">
-          <button
-            className="h-11 w-full rounded-xl bg-cyan-300 px-4 text-sm font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:opacity-50"
-            disabled={!rows.length || loading || !selectedAssessment}
-            onClick={downloadPdf}
-            type="button"
-          >
-            Download filtered PDF
-          </button>
-        </div>
+      </div>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button
+          className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:cursor-wait disabled:opacity-50"
+          disabled={
+            !selectedAssessment ||
+            downloadingKind !== "" ||
+            !allAssessments.some((assessment) => assessment.kind === "test")
+          }
+          onClick={() => void downloadCompletePdf("test")}
+          type="button"
+        >
+          {downloadingKind === "test" ? "Preparing test-series PDF..." : "Download complete test-series PDF"}
+        </button>
+        <button
+          className="rounded-xl border border-cyan-300/40 px-4 py-3 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/10 disabled:cursor-wait disabled:opacity-50"
+          disabled={
+            !selectedAssessment ||
+            downloadingKind !== "" ||
+            !allAssessments.some((assessment) => assessment.kind === "paper")
+          }
+          onClick={() => void downloadCompletePdf("paper")}
+          type="button"
+        >
+          {downloadingKind === "paper" ? "Preparing papers PDF..." : "Download complete papers PDF"}
+        </button>
+        <p className="text-xs text-slate-500">
+          Downloads include all scores in the selected class and do not use the date filters above.
+        </p>
       </div>
 
       {error ? (
@@ -504,7 +644,7 @@ export default function TeacherScoresPage() {
                         <input
                           aria-label={`Subjective marks for ${row.name}`}
                           className="h-9 w-20 rounded-lg border border-white/10 bg-slate-950/50 px-2 text-white"
-                          disabled={!selectedAssessment?.subjectiveMaximumMarks || savingSubjectiveId === row.id}
+                          disabled={!selectedAssessment?.canGrade || !selectedAssessment?.subjectiveMaximumMarks || savingSubjectiveId === row.id}
                           max={selectedAssessment?.subjectiveMaximumMarks ?? 0}
                           min="0"
                           onChange={(event) => setSubjectiveInputs((current) => ({ ...current, [row.id]: event.target.value }))}
@@ -514,14 +654,17 @@ export default function TeacherScoresPage() {
                         />
                         <button
                           className="rounded-lg border border-cyan-300/30 px-2 text-xs font-semibold text-cyan-100 disabled:opacity-40"
-                          disabled={!selectedAssessment?.subjectiveMaximumMarks || savingSubjectiveId === row.id}
+                          disabled={!selectedAssessment?.canGrade || !selectedAssessment?.subjectiveMaximumMarks || savingSubjectiveId === row.id}
                           onClick={() => void saveSubjectiveMarks(row)}
                           type="button"
                         >
                           {savingSubjectiveId === row.id ? "Saving" : "Save"}
                         </button>
                       </div>
-                      <span className="text-xs text-slate-500">/ {selectedAssessment?.subjectiveMaximumMarks ?? 0}</span>
+                      <span className="text-xs text-slate-500">
+                        / {selectedAssessment?.subjectiveMaximumMarks ?? 0}
+                        {!selectedAssessment?.canGrade ? " · view only" : ""}
+                      </span>
                     </td>
                     <td className="px-5 py-4 font-semibold text-cyan-200">{row.score} / {row.totalMarks}</td>
                     <td className="px-5 py-4 text-slate-300">{row.percentage}%</td>

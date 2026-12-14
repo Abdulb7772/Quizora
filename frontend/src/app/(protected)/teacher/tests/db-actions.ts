@@ -9,13 +9,16 @@ import { getDatabase } from "@/lib/db/mongodb";
 import {
   loadTeacherAssignment,
   teacherCanAccessAssessment,
+  teacherCanViewAssessmentScores,
 } from "@/lib/server/teacher-scope";
 import { AccountModel } from "@backend/models/account.model";
 import { resolveLocationLabel } from "@backend/services/auth.service";
 import { SchoolAdminModel } from "@backend/models/school-admin.model";
+import { SchoolModel } from "@backend/models/school.model";
 import { calculateAssessmentScore } from "@/lib/assessment-scoring";
 import { getDefaultPlatformSettings } from "@/lib/platform-settings";
 import { PlatformSettingsModel } from "@backend/models/platform-settings.model";
+import { getSchoolLogoUrl } from "@/lib/server/school-branding";
 
 const assessmentSchema = z.object({
   id: z.string().min(1),
@@ -54,6 +57,8 @@ type TeacherScoreReportRow = {
   testScores: Array<{
     assessmentId: string;
     title: string;
+    subject: string;
+    kind: "test" | "paper";
     attempts: number;
     mcqScore: number;
     subjectiveMarks: number;
@@ -268,16 +273,31 @@ export async function loadTeacherAssessments() {
   if (!assignment) {
     return { error: "Your class and subject assignment could not be found.", assessments: [] };
   }
+  const classTeacherClassIds = assignment.classAssignments
+    .filter((item) => item.isClassTeacher)
+    .map((item) => item.classId);
+  const assessmentQuery = {
+    schoolId: session.user.schoolId,
+    $or: [
+      {
+        teacherId: session.user.id,
+        classId: { $in: assignment.classAssignments.map((item) => item.classId) },
+        subject: {
+          $in: [...new Set(assignment.classAssignments.flatMap((item) => item.subjects))],
+        },
+      },
+      ...(classTeacherClassIds.length
+        ? [{ classId: { $in: classTeacherClassIds } }]
+        : []),
+    ],
+  };
   const assessments = await database.collection("teacher_assessments").find(
-    {
-      schoolId: session.user.schoolId,
-      teacherId: session.user.id,
-      classId: { $in: assignment.classAssignments.map((item) => item.classId) },
-      subject: { $in: [...new Set(assignment.classAssignments.flatMap((item) => item.subjects))] },
-    },
+    assessmentQuery,
   ).sort({ createdAtDocument: -1 }).toArray();
   const accessibleAssessments = assessments.filter((assessment) =>
-    teacherCanAccessAssessment(assignment, assessment),
+    teacherCanViewAssessmentScores(assignment, assessment) &&
+    (assessment.teacherId === session.user.id ||
+      classTeacherClassIds.includes(String(assessment.classId))),
   );
   const assessmentIds = accessibleAssessments.map((assessment) => String(assessment.id));
   const attemptCounts = assessmentIds.length
@@ -672,6 +692,7 @@ export async function loadTeacherScoreReport(input: unknown) {
   }
   const parsed = z.object({
     assessmentId: z.string().min(1),
+    completeKind: z.enum(["test", "paper"]).optional(),
     fromDate: z.string().datetime().optional(),
     toDateExclusive: z.string().datetime().optional(),
   }).safeParse(input);
@@ -690,14 +711,22 @@ export async function loadTeacherScoreReport(input: unknown) {
   const assessment = await database.collection("teacher_assessments").findOne({
     id: parsed.data.assessmentId,
     schoolId: session.user.schoolId,
-    teacherId: session.user.id,
   });
   const assignment = await loadTeacherAssignment(
     database,
     session.user.id,
     session.user.schoolId,
   );
-  if (!assessment || !teacherCanAccessAssessment(assignment, assessment)) {
+  const isClassTeacher = Boolean(
+    assignment?.classAssignments.some(
+      (item) => item.classId === assessment?.classId && item.isClassTeacher,
+    ),
+  );
+  if (
+    !assessment ||
+    !teacherCanViewAssessmentScores(assignment, assessment) ||
+    (assessment.teacherId !== session.user.id && !isClassTeacher)
+  ) {
     return { error: "Assessment not found in your assigned classes.", assessment: null, attempts: [], allAssessments: [] };
   }
 
@@ -706,16 +735,15 @@ export async function loadTeacherScoreReport(input: unknown) {
     assessmentId: parsed.data.assessmentId,
     status: { $in: ["completed", "interrupted", "expired", "closed"] },
   }).sort({ startedAt: 1 }).toArray();
-  const studentIds = attempts
-    .map((attempt) => String(attempt.studentId))
-    .filter((id) => ObjectId.isValid(id))
-    .map((id) => new ObjectId(id));
-  const students = studentIds.length
-    ? await database.collection("users").find(
-        { _id: { $in: studentIds }, schoolId: session.user.schoolId, role: "student" },
+  const students = await database.collection("users").find(
+        {
+          schoolId: session.user.schoolId,
+          role: "student",
+          classId: assessment.classId,
+          isActive: true,
+        },
         { projection: { name: 1, rollNumber: 1 } },
-      ).toArray()
-    : [];
+      ).sort({ rollNumber: 1, name: 1 }).toArray();
   const studentsById = new Map(students.map((student) => [student._id.toString(), student]));
   const questions = await database.collection<{
     id: string;
@@ -757,9 +785,10 @@ export async function loadTeacherScoreReport(input: unknown) {
     const dateValue = attempt.endedAt ?? attempt.updatedAt ?? attempt.startedAt;
     const endedAt = dateValue instanceof Date ? dateValue : new Date(String(dateValue));
     if (
+      !parsed.data.completeKind &&
       Number.isNaN(endedAt.getTime()) ||
-      (from && endedAt < from) ||
-      (until && endedAt >= until)
+      (!parsed.data.completeKind && from && endedAt < from) ||
+      (!parsed.data.completeKind && until && endedAt >= until)
     ) {
       continue;
     }
@@ -802,9 +831,11 @@ export async function loadTeacherScoreReport(input: unknown) {
 
   const allAssessments = await database.collection("teacher_assessments").find({
     schoolId: session.user.schoolId,
-    teacherId: session.user.id,
     classId: assessment.classId,
-    subject: assessment.subject,
+    ...(isClassTeacher
+      ? {}
+      : { teacherId: session.user.id, subject: assessment.subject }),
+    ...(parsed.data.completeKind ? { kind: parsed.data.completeKind } : {}),
   }).sort({ createdAtDocument: 1 }).toArray();
   const allAssessmentIds = allAssessments.map((item) => String(item.id));
   const [allAttempts, allQuestions] = allAssessmentIds.length
@@ -842,6 +873,8 @@ export async function loadTeacherScoreReport(input: unknown) {
   const allScoresByStudent = new Map<string, Array<{
     assessmentId: string;
     title: string;
+    subject: string;
+    kind: "test" | "paper";
     attempts: number;
     mcqScore: number;
     subjectiveMarks: number;
@@ -870,6 +903,8 @@ export async function loadTeacherScoreReport(input: unknown) {
       {
         assessmentId,
         title: String(summaryAssessment.title),
+        subject: String(summaryAssessment.subject),
+        kind: summaryAssessment.kind === "paper" ? "paper" as const : "test" as const,
         attempts: attemptsPerStudentAndAssessment.get(key) ?? 1,
         mcqScore: calculated.mcqScore,
         subjectiveMarks: calculated.subjectiveMarks,
@@ -879,7 +914,11 @@ export async function loadTeacherScoreReport(input: unknown) {
       },
     ]);
   }
-  const allStudentIds = new Set(allScoresByStudent.keys());
+  const allStudentIds = new Set(
+    parsed.data.completeKind
+      ? students.map((student) => student._id.toString())
+      : allScoresByStudent.keys(),
+  );
   const allStudentSummaries = new Map<string, {
     name: string;
     testScores: NonNullable<TeacherScoreReportRow["testScores"]>;
@@ -912,6 +951,8 @@ export async function loadTeacherScoreReport(input: unknown) {
       return {
         assessmentId,
         title: String(summaryAssessment.title),
+        subject: String(summaryAssessment.subject),
+        kind: summaryAssessment.kind === "paper" ? "paper" as const : "test" as const,
         attempts: 0,
         mcqScore: 0,
         subjectiveMarks: 0,
@@ -933,6 +974,46 @@ export async function loadTeacherScoreReport(input: unknown) {
       totalMarks,
       percentage: totalMarks ? Math.round((score / totalMarks) * 100) : 0,
     });
+  }
+  if (parsed.data.completeKind) {
+    const includedStudentIds = new Set(reportRows.map((row) => row.studentId));
+    for (const student of students) {
+      const studentId = student._id.toString();
+      if (includedStudentIds.has(studentId)) continue;
+      const calculated = calculateAssessmentScore(
+        questions,
+        {},
+        typeof assessment.marksPerQuestion === "number"
+          ? assessment.marksPerQuestion
+          : 1,
+        0,
+        typeof assessment.subjectiveMaximumMarks === "number"
+          ? assessment.subjectiveMaximumMarks
+          : 0,
+      );
+      reportRows.push({
+        id: studentId,
+        studentId,
+        name: String(student.name),
+        rollNumber: String(student.rollNumber ?? ""),
+        attemptNumber: 0,
+        attemptCount: totalAttemptsByStudent.get(studentId) ?? 0,
+        status: "absent",
+        score: 0,
+        mcqScore: 0,
+        subjectiveMarks: 0,
+        totalQuestions: calculated.totalQuestions,
+        totalMarks: calculated.totalMarks,
+        percentage: 0,
+        submittedAt: "",
+        position: 0,
+        testScores: [],
+        allTestsScore: 0,
+        allTestsTotalMarks: 0,
+        allTestsPercentage: 0,
+        allTestsPosition: 0,
+      });
+    }
   }
   for (const row of reportRows) {
     const summary = allStudentSummaries.get(row.studentId);
@@ -967,13 +1048,63 @@ export async function loadTeacherScoreReport(input: unknown) {
     row.allTestsPosition = overallRankByStudent.get(row.studentId) ?? 0;
   }
 
+  let schoolDetails: {
+    name: string;
+    contactPhone: string;
+    contactEmail: string;
+    logoDataUrl: string | null;
+  } | null = null;
+  let classDetails: { name: string; section: string } | null = null;
+  if (parsed.data.completeKind) {
+    const [school, classes] = await Promise.all([
+      new SchoolModel(database).findByCode(session.user.schoolId),
+      new SchoolAdminModel(database).list("classes", session.user.schoolId),
+    ]);
+    if (school) {
+      let logoDataUrl: string | null = null;
+      const logoUrl = getSchoolLogoUrl(school);
+      if (logoUrl) {
+        try {
+          const pngLogoUrl = logoUrl.includes("f_auto")
+            ? logoUrl.replace(/f_auto/g, "f_png")
+            : logoUrl.replace("/image/upload/", "/image/upload/f_png/");
+          const response = await fetch(pngLogoUrl, { cache: "no-store" });
+          if (response.ok && response.headers.get("content-type")?.startsWith("image/png")) {
+            const contentType = response.headers.get("content-type") ?? "image/png";
+            const buffer = Buffer.from(await response.arrayBuffer());
+            logoDataUrl = `data:${contentType};base64,${buffer.toString("base64")}`;
+          } else {
+            console.error("School logo could not be loaded for teacher score PDF:", response.status);
+          }
+        } catch (error) {
+          console.error("School logo could not be loaded for teacher score PDF:", error);
+        }
+      }
+      schoolDetails = {
+        name: school.name,
+        contactPhone: school.contactPhone ?? "",
+        contactEmail: school.contactEmail ?? "",
+        logoDataUrl,
+      };
+    }
+    const classRecord = classes.find((item) => item.id === assessment.classId);
+    if (classRecord) {
+      classDetails = {
+        name: String(classRecord.name ?? ""),
+        section: String(classRecord.section ?? ""),
+      };
+    }
+  }
+
   return {
     error: null,
     assessment: {
       id: String(assessment.id),
       title: String(assessment.title),
+      classId: String(assessment.classId),
       subject: String(assessment.subject),
       kind: assessment.kind === "paper" ? "paper" as const : "test" as const,
+      canGrade: assessment.teacherId === session.user.id,
       marksPerQuestion:
         typeof assessment.marksPerQuestion === "number"
           ? assessment.marksPerQuestion
@@ -988,7 +1119,11 @@ export async function loadTeacherScoreReport(input: unknown) {
     allAssessments: allAssessments.map((item) => ({
       id: String(item.id),
       title: String(item.title),
+      subject: String(item.subject),
+      kind: item.kind === "paper" ? "paper" as const : "test" as const,
     })),
+    school: schoolDetails,
+    classDetails,
   };
 }
 
