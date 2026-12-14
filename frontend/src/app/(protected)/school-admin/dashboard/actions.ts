@@ -23,13 +23,19 @@ export async function loadSchoolAdminDashboardData() {
     database.collection("teacher_assessments").find({
       schoolId: session.user.schoolId,
     }, {
-      projection: { id: 1, classId: 1, subject: 1, marksPerQuestion: 1 },
+      projection: {
+        id: 1,
+        classId: 1,
+        subject: 1,
+        marksPerQuestion: 1,
+        subjectiveMaximumMarks: 1,
+      },
     }).toArray(),
     database.collection("teacher_assessment_attempts").find({
       schoolId: session.user.schoolId,
       status: { $in: ["completed", "interrupted", "expired", "closed"] },
     }, {
-      projection: { assessmentId: 1, answers: 1 },
+      projection: { assessmentId: 1, answers: 1, subjectiveMarks: 1 },
     }).toArray(),
     database.collection<{
       id: string;
@@ -63,6 +69,10 @@ export async function loadSchoolAdminDashboardData() {
       typeof assessment.marksPerQuestion === "number"
         ? assessment.marksPerQuestion
         : 1,
+      typeof attempt.subjectiveMarks === "number" ? attempt.subjectiveMarks : 0,
+      typeof assessment.subjectiveMaximumMarks === "number"
+        ? assessment.subjectiveMaximumMarks
+        : 0,
     );
     if (!calculated.totalQuestions) continue;
     const key = `${String(assessment.classId)}:${String(assessment.subject)}`;

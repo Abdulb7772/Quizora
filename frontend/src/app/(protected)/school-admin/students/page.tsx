@@ -26,6 +26,139 @@ import { emailField, loginPasswordField, nameField } from "@/lib/validation";
 const fieldClass =
   "mt-2 w-full rounded-xl border border-white/10 bg-slate-950/40 px-3 py-3 text-white outline-none placeholder:text-slate-500 focus:border-cyan-300/60";
 
+type RollSlipSchool = NonNullable<
+  Awaited<ReturnType<typeof getSchoolRollSlipDetails>>["school"]
+>;
+
+async function prepareStudentPhoto(file: File) {
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error("Choose a student photo smaller than 15 MB.");
+  }
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1000 / bitmap.width, 1300 / bitmap.height);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Photo could not be prepared for upload.");
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.78),
+    );
+    if (!blob) throw new Error("Photo could not be prepared for upload.");
+    if (blob.size > 900 * 1024) {
+      throw new Error("This photo is still too large after compression. Choose a smaller image.");
+    }
+    return new File([blob], "student-photo.jpg", { type: "image/jpeg" });
+  } finally {
+    bitmap.close();
+  }
+}
+
+function renderStudentRollSlip(
+  pdf: jsPDF,
+  student: SchoolStudent,
+  school: RollSlipSchool,
+  studentImageDataUrl: string | null,
+  studentClass: SchoolClass | undefined,
+  datesheet: DatesheetEntry[],
+) {
+  pdf.setFillColor(248, 250, 252);
+  pdf.rect(0, 0, 210, 297, "F");
+  pdf.setFillColor(7, 17, 31);
+  pdf.rect(0, 0, 210, 58, "F");
+
+  if (school.logoDataUrl) {
+    try {
+      pdf.addImage(school.logoDataUrl, "PNG", 20, 13, 30, 30);
+    } catch {
+      // Unsupported school logo formats should not prevent the roll slip from rendering.
+    }
+  }
+
+  pdf.setTextColor(255, 255, 255);
+  pdf.setFontSize(18);
+  pdf.text(school.name, school.logoDataUrl ? 60 : 20, 24);
+  pdf.setTextColor(103, 232, 249);
+  pdf.setFontSize(10);
+  pdf.text("ROLL NUMBER SLIP", school.logoDataUrl ? 60 : 20, 33);
+  pdf.setTextColor(148, 163, 184);
+  pdf.setFontSize(8);
+  const schoolContact = [school.contactPhone, school.contactEmail]
+    .filter(Boolean)
+    .join("  ·  ");
+  if (schoolContact) {
+    pdf.text(schoolContact, school.logoDataUrl ? 60 : 20, 42);
+  }
+
+  pdf.setTextColor(7, 17, 31);
+  pdf.setFontSize(16);
+  pdf.text(studentClass?.name ?? "Class unavailable", 20, 78);
+  pdf.setTextColor(71, 85, 105);
+  pdf.setFontSize(10);
+  pdf.text(`Section ${studentClass?.section ?? "—"}`, 20, 86);
+  pdf.setDrawColor(34, 211, 238);
+  pdf.setFillColor(255, 255, 255);
+  pdf.roundedRect(20, 99, 170, 75, 4, 4, "FD");
+  if (studentImageDataUrl) {
+    pdf.addImage(studentImageDataUrl, "PNG", 30, 109, 36, 54);
+  } else {
+    pdf.setDrawColor(203, 213, 225);
+    pdf.roundedRect(30, 109, 36, 54, 2, 2, "S");
+    pdf.setTextColor(100, 116, 139);
+    pdf.setFontSize(8);
+    pdf.text("Student photo", 48, 137, { align: "center" });
+  }
+  pdf.setTextColor(100, 116, 139);
+  pdf.setFontSize(8);
+  pdf.text("STUDENT", 77, 111);
+  pdf.text("ROLL NUMBER", 77, 132);
+  pdf.text("PORTAL PASSWORD", 77, 153);
+  pdf.setTextColor(15, 23, 42);
+  pdf.setFontSize(12);
+  pdf.text(pdf.splitTextToSize(student.name, 103), 77, 119);
+  pdf.setFontSize(14);
+  pdf.text(student.rollNumber, 77, 140);
+  pdf.setFontSize(10);
+  pdf.text(student.portalPassword || "Reset password to reveal", 77, 161);
+  pdf.setTextColor(71, 85, 105);
+  pdf.setFontSize(10);
+  pdf.text("Examination datesheet", 20, 184);
+  let y = 196;
+  datesheet.forEach((entry) => {
+    pdf.setTextColor(30, 41, 59);
+    const examDate = new Date(`${entry.date}T00:00:00`);
+    const dateLabel = new Intl.DateTimeFormat("en", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    }).format(examDate);
+    const dayLabel = new Intl.DateTimeFormat("en", {
+      weekday: "short",
+    }).format(examDate);
+    pdf.text(`${dateLabel} · ${dayLabel}`, 25, y);
+    pdf.text(entry.subject, 75, y);
+    if (entry.startTime) {
+      pdf.text(
+        `${entry.startTime}${entry.endTime ? ` – ${entry.endTime}` : ""}`,
+        145,
+        y,
+      );
+    }
+    y += 9;
+  });
+  if (!datesheet.length) {
+    pdf.setTextColor(100, 116, 139);
+    pdf.text("No papers have been scheduled yet.", 25, y);
+  }
+  pdf.setDrawColor(203, 213, 225);
+  pdf.line(20, 260, 190, 260);
+  pdf.setTextColor(100, 116, 139);
+  pdf.setFontSize(8);
+  pdf.text("Please bring this slip to the examination hall.", 20, 269);
+}
+
 function makeStudentSchema(editing: boolean) {
   return Yup.object({
     name: nameField,
@@ -70,6 +203,8 @@ export default function StudentsPage() {
   const [resetCredentials, setResetCredentials] = useState<
     Array<{ name: string; email: string; rollNumber: string; password: string }>
   >([]);
+  const [downloadingAll, setDownloadingAll] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   useEffect(() => {
     void Promise.all([
@@ -193,52 +328,109 @@ export default function StudentsPage() {
     return <div className="min-h-96" aria-hidden="true" />;
   }
 
-  const downloadCredentialsPdf = () => {
+  const downloadCredentialsPdf = async () => {
     if (!visibleStudents.length) {
       showError("There are no students in the selected class.");
       return;
     }
 
-    const pdf = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-    const classLabel =
-      selectedClassId === "all"
-        ? "All classes"
-        : classes.find((classGroup) => classGroup.id === selectedClassId)?.name ?? "Selected class";
-    pdf.setFontSize(18);
-    pdf.text("Quizora Student Portal Credentials", 14, 16);
-    pdf.setFontSize(10);
-    pdf.text(`${classLabel} - Keep this document secure`, 14, 23);
-    const columns = ["Student name", "Roll number", "Portal password", "Class"];
-    const widths = [70, 42, 55, 75];
-    let y = 34;
-    pdf.setFillColor(8, 24, 48);
-    pdf.setTextColor(255, 255, 255);
-    pdf.rect(14, y - 6, 268, 9, "F");
-    let x = 16;
-    columns.forEach((column, index) => {
-      pdf.text(column, x, y);
-      x += widths[index];
-    });
-    pdf.setTextColor(20, 30, 45);
-    y += 9;
-    visibleStudents.forEach((student, index) => {
-      if (y > 190) {
-        pdf.addPage();
-        y = 18;
+    setDownloadingAll(true);
+    try {
+      const datesheetResult = await loadSchoolAdminRecords({ entity: "datesheets" });
+      if (datesheetResult.error) {
+        showError(datesheetResult.error);
+        return;
       }
-      if (index % 2 === 0) {
-        pdf.setFillColor(241, 245, 249);
-        pdf.rect(14, y - 6, 268, 9, "F");
+      const datesheetEntries = datesheetResult.records.map<DatesheetEntry>((record) => ({
+        id: String(record.id),
+        termId: String(record.termId ?? ""),
+        classId: String(record.classId ?? ""),
+        date: String(record.date ?? ""),
+        subject: String(record.subject ?? ""),
+        startTime: String(record.startTime ?? ""),
+        endTime: String(record.endTime ?? ""),
+      }));
+      const pdf = new jsPDF({ unit: "mm", format: "a4" });
+      for (const [index, student] of visibleStudents.entries()) {
+        const details = await getSchoolRollSlipDetails(student.id);
+        if (details.error || !details.school) {
+          showError(details.error ?? "Could not load school details for the roll slips.");
+          return;
+        }
+        if (index > 0) pdf.addPage();
+        const studentClass = classes.find((classGroup) => classGroup.id === student.classId);
+        const datesheet = datesheetEntries
+          .filter(
+            (entry) =>
+              entry.classId === student.classId &&
+              student.subjects.includes(entry.subject),
+          )
+          .sort((first, second) => first.date.localeCompare(second.date));
+        renderStudentRollSlip(
+          pdf,
+          student,
+          details.school,
+          details.studentImageDataUrl,
+          studentClass,
+          datesheet,
+        );
       }
-      const studentClass = classes.find((classGroup) => classGroup.id === student.classId);
-      x = 16;
-      [student.name, student.rollNumber, student.portalPassword || "Set password once", studentClass ? `${studentClass.name} - ${studentClass.section}` : "Unknown"].forEach((value, valueIndex) => {
-        pdf.text(value, x, y);
-        x += widths[valueIndex];
+
+      const classLabel =
+        selectedClassId === "all"
+          ? "All classes"
+          : classes.find((classGroup) => classGroup.id === selectedClassId)?.name ?? "Selected class";
+      const columns = ["Student name", "Roll number", "Portal password", "Class"];
+      const widths = [70, 42, 55, 75];
+      let rowIndex = 0;
+      let y = 34;
+      const addCredentialsTablePage = () => {
+        pdf.addPage("a4", "landscape");
+        pdf.setFontSize(18);
+        pdf.setTextColor(8, 24, 48);
+        pdf.text("Student credentials", 14, 16);
+        pdf.setFontSize(10);
+        pdf.text(`${classLabel} - Keep this document secure`, 14, 23);
+        pdf.setFillColor(8, 24, 48);
+        pdf.setTextColor(255, 255, 255);
+        pdf.rect(14, 28, 268, 10, "F");
+        let x = 16;
+        columns.forEach((column, index) => {
+          pdf.text(column, x, 35);
+          x += widths[index];
+        });
+        pdf.setTextColor(20, 30, 45);
+        y = 44;
+      };
+      addCredentialsTablePage();
+      visibleStudents.forEach((student) => {
+        if (y > 190) addCredentialsTablePage();
+        if (rowIndex % 2 === 0) {
+          pdf.setFillColor(241, 245, 249);
+          pdf.rect(14, y - 6, 268, 9, "F");
+        }
+        const studentClass = classes.find((classGroup) => classGroup.id === student.classId);
+        let x = 16;
+        [
+          student.name,
+          student.rollNumber,
+          student.portalPassword || "Set password once",
+          studentClass ? `${studentClass.name} - ${studentClass.section}` : "Unknown",
+        ].forEach((value, valueIndex) => {
+          pdf.text(pdf.splitTextToSize(value, widths[valueIndex] - 3), x, y);
+          x += widths[valueIndex];
+        });
+        y += 9;
+        rowIndex += 1;
       });
-      y += 9;
-    });
-    pdf.save(`quizora-student-credentials-${selectedClassId}.pdf`);
+      pdf.save(`quizora-student-roll-slips-${selectedClassId}.pdf`);
+      showConfirmation("Student roll slips and credentials table downloaded.");
+    } catch (error) {
+      console.error("Student roll slips could not be generated:", error);
+      showError("Student roll slips could not be generated.");
+    } finally {
+      setDownloadingAll(false);
+    }
   };
 
   const downloadStudentSlip = async (student: SchoolStudent) => {
@@ -271,99 +463,14 @@ export default function StudentsPage() {
       )
       .sort((first, second) => first.date.localeCompare(second.date));
     const pdf = new jsPDF({ unit: "mm", format: "a4" });
-    pdf.setFillColor(248, 250, 252);
-    pdf.rect(0, 0, 210, 297, "F");
-    pdf.setFillColor(7, 17, 31);
-    pdf.rect(0, 0, 210, 58, "F");
-
-    if (school.logoDataUrl) {
-      try {
-        pdf.addImage(school.logoDataUrl, "PNG", 20, 13, 30, 30);
-      } catch {
-        // Keep the slip usable when a stored logo format is unsupported by jsPDF.
-      }
-    }
-
-    pdf.setTextColor(255, 255, 255);
-    pdf.setFontSize(18);
-    pdf.text(school.name, school.logoDataUrl ? 60 : 20, 24);
-    pdf.setTextColor(103, 232, 249);
-    pdf.setFontSize(10);
-    pdf.text("ROLL NUMBER SLIP", school.logoDataUrl ? 60 : 20, 33);
-    pdf.setTextColor(148, 163, 184);
-    pdf.setFontSize(8);
-    const schoolContact = [school.contactPhone, school.contactEmail]
-      .filter(Boolean)
-      .join("  ·  ");
-    if (schoolContact) {
-      pdf.text(schoolContact, school.logoDataUrl ? 60 : 20, 42);
-    }
-
-    pdf.setTextColor(7, 17, 31);
-    pdf.setFontSize(16);
-    pdf.text(studentClass?.name ?? "Class unavailable", 20, 78);
-    pdf.setTextColor(71, 85, 105);
-    pdf.setFontSize(10);
-    pdf.text(`Section ${studentClass?.section ?? "—"}`, 20, 86);
-    pdf.setDrawColor(34, 211, 238);
-    pdf.setFillColor(255, 255, 255);
-    pdf.roundedRect(20, 99, 170, 75, 4, 4, "FD");
-    if (schoolResult.studentImageDataUrl) {
-      pdf.addImage(schoolResult.studentImageDataUrl, "PNG", 30, 109, 36, 54);
-    } else {
-      pdf.setDrawColor(203, 213, 225);
-      pdf.roundedRect(30, 109, 36, 54, 2, 2, "S");
-      pdf.setTextColor(100, 116, 139);
-      pdf.setFontSize(8);
-      pdf.text("Student photo", 48, 137, { align: "center" });
-    }
-    pdf.setTextColor(100, 116, 139);
-    pdf.setFontSize(8);
-    pdf.text("STUDENT", 77, 111);
-    pdf.text("ROLL NUMBER", 77, 132);
-    pdf.text("PORTAL PASSWORD", 77, 153);
-    pdf.setTextColor(15, 23, 42);
-    pdf.setFontSize(12);
-    pdf.text(pdf.splitTextToSize(student.name, 103), 77, 119);
-    pdf.setFontSize(14);
-    pdf.text(student.rollNumber, 77, 140);
-    pdf.setFontSize(10);
-    pdf.text(student.portalPassword || "Reset password to reveal", 77, 161);
-    pdf.setTextColor(71, 85, 105);
-    pdf.setFontSize(10);
-    pdf.text("Examination datesheet", 20, 184);
-    let y = 196;
-    datesheet.forEach((entry) => {
-      pdf.setTextColor(30, 41, 59);
-      const examDate = new Date(`${entry.date}T00:00:00`);
-      const dateLabel = new Intl.DateTimeFormat("en", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      }).format(examDate);
-      const dayLabel = new Intl.DateTimeFormat("en", {
-        weekday: "short",
-      }).format(examDate);
-      pdf.text(`${dateLabel} · ${dayLabel}`, 25, y);
-      pdf.text(entry.subject, 75, y);
-      if (entry.startTime) {
-        pdf.text(
-          `${entry.startTime}${entry.endTime ? ` – ${entry.endTime}` : ""}`,
-          145,
-          y,
-        );
-      }
-      y += 9;
-    });
-    if (!datesheet.length) {
-      pdf.setTextColor(100, 116, 139);
-      pdf.text("No papers have been scheduled yet.", 25, y);
-    }
-    pdf.setDrawColor(203, 213, 225);
-    pdf.line(20, 260, 190, 260);
-    pdf.setTextColor(100, 116, 139);
-    pdf.setFontSize(8);
-    pdf.text("Please bring this slip to the examination hall.", 20, 269);
+    renderStudentRollSlip(
+      pdf,
+      student,
+      school,
+      schoolResult.studentImageDataUrl,
+      studentClass,
+      datesheet,
+    );
     pdf.save(`quizora-roll-slip-${student.rollNumber}.pdf`);
     showConfirmation(`Roll number slip downloaded for ${student.name}.`);
   };
@@ -439,7 +546,14 @@ export default function StudentsPage() {
                 <option className="bg-slate-900" value="all">All classes</option>
                 {classes.map((classGroup) => <option className="bg-slate-900" key={classGroup.id} value={classGroup.id}>{classGroup.name} — Section {classGroup.section}</option>)}
               </select>
-              <button className="rounded-xl bg-gradient-to-r from-sky-500 to-cyan-400 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-sky-500/20" onClick={downloadCredentialsPdf} type="button">Download PDF</button>
+              <button
+                className="rounded-xl bg-gradient-to-r from-sky-500 to-cyan-400 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-sky-500/20 disabled:cursor-wait disabled:opacity-60"
+                disabled={downloadingAll}
+                onClick={() => void downloadCredentialsPdf()}
+                type="button"
+              >
+                {downloadingAll ? "Preparing roll slips..." : "Download all slips + table"}
+              </button>
             </div>
           </div>
           <div className="overflow-x-auto">
@@ -604,8 +718,10 @@ export default function StudentsPage() {
                             const input = event.currentTarget;
                             const photo = input.files?.[0];
                             if (!photo) return;
+                            setUploadingPhoto(true);
                             try {
-                              const result = await uploadStudentPhoto(photo);
+                              const preparedPhoto = await prepareStudentPhoto(photo);
+                              const result = await uploadStudentPhoto(preparedPhoto);
                               if (result.error || !result.secureUrl) {
                                 setStatus(result.error ?? "Student photo upload failed.");
                                 return;
@@ -614,9 +730,14 @@ export default function StudentsPage() {
                               setStatus(undefined);
                             } catch (error) {
                               console.error("Student photo upload failed:", error);
-                              setStatus("Student photo upload failed.");
+                              setStatus(
+                                error instanceof Error
+                                  ? `Student photo upload failed: ${error.message}`
+                                  : "Student photo upload failed.",
+                              );
                             } finally {
                               input.value = "";
+                              setUploadingPhoto(false);
                             }
                           }}
                           type="file"
@@ -744,8 +865,8 @@ export default function StudentsPage() {
 
                   <div className="mt-8 flex justify-end gap-3">
                     <button className="rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-300 hover:bg-white/5 hover:text-white" onClick={closeForm} type="button">Cancel</button>
-                    <button className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200 disabled:opacity-60" disabled={isSubmitting} type="submit">
-                      {editingStudentId ? "Save changes" : "Create student"}
+                    <button className="rounded-xl bg-cyan-300 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200 disabled:opacity-60" disabled={isSubmitting || uploadingPhoto} type="submit">
+                      {uploadingPhoto ? "Uploading photo..." : editingStudentId ? "Save changes" : "Create student"}
                     </button>
                   </div>
                 </Form>

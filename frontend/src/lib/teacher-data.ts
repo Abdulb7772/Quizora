@@ -7,6 +7,7 @@ export type TeacherAssessment = {
   showAnswers: boolean;
   durationMinutes: number;
   marksPerQuestion?: number;
+  subjectiveMaximumMarks?: number;
   active?: boolean;
   attemptCount?: number;
   createdAt: string;
@@ -37,6 +38,8 @@ export type StudentAttempt = {
   status?: "in_progress" | "completed" | "interrupted" | "expired" | "closed";
   totalQuestions?: number;
   totalMarks?: number;
+  mcqScore?: number;
+  subjectiveMarks?: number;
   assessmentTitle?: string;
   showAnswers?: boolean;
   restartCount?: number;

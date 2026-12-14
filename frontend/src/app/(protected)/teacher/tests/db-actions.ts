@@ -26,9 +26,44 @@ const assessmentSchema = z.object({
   marksPerQuestion: z.number().positive().max(1000)
     .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8)
     .default(1),
+  subjectiveMaximumMarks: z.number().min(0).max(10000)
+    .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8)
+    .default(0),
   active: z.boolean().optional(),
   createdAt: z.string(),
 });
+
+type TeacherScoreReportRow = {
+  id: string;
+  studentId: string;
+  name: string;
+  rollNumber: string;
+  attemptNumber: number;
+  attemptCount: number;
+  status: string;
+  score: number;
+  mcqScore: number;
+  subjectiveMarks: number;
+  totalQuestions: number;
+  totalMarks: number;
+  percentage: number;
+  submittedAt: string;
+  position: number;
+  testScores: Array<{
+    assessmentId: string;
+    title: string;
+    attempts: number;
+    mcqScore: number;
+    subjectiveMarks: number;
+    score: number;
+    totalMarks: number;
+    percentage: number;
+  }>;
+  allTestsScore: number;
+  allTestsTotalMarks: number;
+  allTestsPercentage: number;
+  allTestsPosition: number;
+};
 
 function shuffle<T>(items: T[]) {
   const shuffledItems = [...items];
@@ -270,6 +305,10 @@ export async function loadTeacherAssessments() {
         typeof assessment?.marksPerQuestion === "number"
           ? assessment.marksPerQuestion
           : 1,
+      subjectiveMaximumMarks:
+        typeof assessment.subjectiveMaximumMarks === "number"
+          ? assessment.subjectiveMaximumMarks
+          : 0,
       active: Boolean(assessment.active),
       attemptCount: attemptsByAssessment.get(String(assessment.id)) ?? 0,
       createdAt: String(assessment.createdAt),
@@ -380,6 +419,10 @@ export async function endTeacherAssessment(input: unknown) {
       typeof assessment?.marksPerQuestion === "number"
         ? assessment.marksPerQuestion
         : 1,
+      typeof attempt.subjectiveMarks === "number" ? attempt.subjectiveMarks : 0,
+      typeof assessment?.subjectiveMaximumMarks === "number"
+        ? assessment.subjectiveMaximumMarks
+        : 0,
     );
     await attempts.updateOne(
       { _id: attempt._id, status: "in_progress" },
@@ -556,6 +599,10 @@ export async function loadTeacherLiveAttempts(input: unknown) {
         typeof assessment?.marksPerQuestion === "number"
           ? assessment.marksPerQuestion
           : 1,
+        typeof attempt.subjectiveMarks === "number" ? attempt.subjectiveMarks : 0,
+        typeof assessment?.subjectiveMaximumMarks === "number"
+          ? assessment.subjectiveMaximumMarks
+          : 0,
       );
       const isFinished = attempt.status !== "in_progress";
       return [{
@@ -611,7 +658,7 @@ export async function loadTeacherLiveAttempts(input: unknown) {
 export async function loadTeacherScoreReport(input: unknown) {
   const session = await auth();
   if (session?.user.role !== "teacher" || !session.user.schoolId) {
-    return { error: "Unauthorized.", assessment: null, attempts: [] };
+    return { error: "Unauthorized.", assessment: null, attempts: [], allAssessments: [] };
   }
   const parsed = z.object({
     assessmentId: z.string().min(1),
@@ -619,10 +666,10 @@ export async function loadTeacherScoreReport(input: unknown) {
     toDateExclusive: z.string().datetime().optional(),
   }).safeParse(input);
   if (!parsed.success) {
-    return { error: "Invalid score report filters.", assessment: null, attempts: [] };
+    return { error: "Invalid score report filters.", assessment: null, attempts: [], allAssessments: [] };
   }
   if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
-    return { error: "Score reports are unavailable without a database.", assessment: null, attempts: [] };
+    return { error: "Score reports are unavailable without a database.", assessment: null, attempts: [], allAssessments: [] };
   }
 
   const database = await getDatabase();
@@ -637,7 +684,7 @@ export async function loadTeacherScoreReport(input: unknown) {
     session.user.schoolId,
   );
   if (!assessment || !teacherCanAccessAssessment(assignment, assessment)) {
-    return { error: "Assessment not found in your assigned classes.", assessment: null, attempts: [] };
+    return { error: "Assessment not found in your assigned classes.", assessment: null, attempts: [], allAssessments: [] };
   }
 
   const attempts = await database.collection("teacher_assessment_attempts").find({
@@ -674,7 +721,6 @@ export async function loadTeacherScoreReport(input: unknown) {
       (totalAttemptsByStudent.get(studentId) ?? 0) + 1,
     );
   }
-  const occurrenceByStudent = new Map<string, number>();
   const from = parsed.data.fromDate ? new Date(parsed.data.fromDate) : null;
   const until = parsed.data.toDateExclusive
     ? new Date(parsed.data.toDateExclusive)
@@ -684,16 +730,16 @@ export async function loadTeacherScoreReport(input: unknown) {
     (until && Number.isNaN(until.getTime())) ||
     (from && until && from > until)
   ) {
-    return { error: "Choose a valid date range.", assessment: null, attempts: [] };
+    return { error: "Choose a valid date range.", assessment: null, attempts: [], allAssessments: [] };
   }
-  const reportRows = [];
+  const latestAttemptByStudent = new Map<string, (typeof attempts)[number]>();
   for (const attempt of attempts) {
     const studentId = String(attempt.studentId);
-    const attemptNumber =
-      typeof attempt.attemptNumber === "number"
-        ? attempt.attemptNumber
-        : (occurrenceByStudent.get(studentId) ?? 0) + 1;
-    occurrenceByStudent.set(studentId, attemptNumber);
+    latestAttemptByStudent.set(studentId, attempt);
+  }
+
+  const reportRows: TeacherScoreReportRow[] = [];
+  for (const [studentId, attempt] of latestAttemptByStudent) {
     const dateValue = attempt.endedAt ?? attempt.updatedAt ?? attempt.startedAt;
     const endedAt = dateValue instanceof Date ? dateValue : new Date(String(dateValue));
     if (
@@ -703,7 +749,6 @@ export async function loadTeacherScoreReport(input: unknown) {
     ) {
       continue;
     }
-
     const student = studentsById.get(studentId);
     if (!student) continue;
     const calculated = calculateAssessmentScore(
@@ -712,21 +757,200 @@ export async function loadTeacherScoreReport(input: unknown) {
       typeof assessment.marksPerQuestion === "number"
         ? assessment.marksPerQuestion
         : 1,
+      typeof attempt.subjectiveMarks === "number" ? attempt.subjectiveMarks : 0,
+      typeof assessment.subjectiveMaximumMarks === "number"
+        ? assessment.subjectiveMaximumMarks
+        : 0,
     );
     reportRows.push({
       id: String(attempt._id),
       studentId,
       name: String(student.name),
       rollNumber: String(student.rollNumber ?? attempt.studentRollNumber ?? ""),
-      attemptNumber,
+      attemptNumber: typeof attempt.attemptNumber === "number" ? attempt.attemptNumber : 1,
       attemptCount: totalAttemptsByStudent.get(studentId) ?? 1,
       status: String(attempt.status),
       score: calculated.score,
+      mcqScore: calculated.mcqScore,
+      subjectiveMarks: calculated.subjectiveMarks,
       totalQuestions: calculated.totalQuestions,
       totalMarks: calculated.totalMarks,
       percentage: calculated.percentage,
       submittedAt: endedAt.toISOString(),
+      position: 0,
+      testScores: [],
+      allTestsScore: 0,
+      allTestsTotalMarks: 0,
+      allTestsPercentage: 0,
+      allTestsPosition: 0,
     });
+  }
+
+  const allAssessments = await database.collection("teacher_assessments").find({
+    schoolId: session.user.schoolId,
+    teacherId: session.user.id,
+    classId: assessment.classId,
+    subject: assessment.subject,
+  }).sort({ createdAtDocument: 1 }).toArray();
+  const allAssessmentIds = allAssessments.map((item) => String(item.id));
+  const [allAttempts, allQuestions] = allAssessmentIds.length
+    ? await Promise.all([
+        database.collection("teacher_assessment_attempts").find({
+          schoolId: session.user.schoolId,
+          assessmentId: { $in: allAssessmentIds },
+          status: { $in: ["completed", "interrupted", "expired", "closed"] },
+        }).sort({ startedAt: -1, _id: -1 }).toArray(),
+        database.collection("teacher_mcqs").find({
+          schoolId: session.user.schoolId,
+          assessmentId: { $in: allAssessmentIds },
+        }, {
+          projection: { id: 1, assessmentId: 1, correctOption: 1 },
+        }).toArray(),
+      ])
+    : [[], []];
+  const questionsByAssessment = new Map<string, typeof allQuestions>();
+  for (const question of allQuestions) {
+    const id = String(question.assessmentId);
+    questionsByAssessment.set(id, [
+      ...(questionsByAssessment.get(id) ?? []),
+      question,
+    ]);
+  }
+  const latestByStudentAndAssessment = new Map<string, (typeof allAttempts)[number]>();
+  const attemptsPerStudentAndAssessment = new Map<string, number>();
+  for (const attempt of allAttempts) {
+    const key = `${String(attempt.studentId)}:${String(attempt.assessmentId)}`;
+    attemptsPerStudentAndAssessment.set(key, (attemptsPerStudentAndAssessment.get(key) ?? 0) + 1);
+    if (!latestByStudentAndAssessment.has(key)) {
+      latestByStudentAndAssessment.set(key, attempt);
+    }
+  }
+  const allScoresByStudent = new Map<string, Array<{
+    assessmentId: string;
+    title: string;
+    attempts: number;
+    mcqScore: number;
+    subjectiveMarks: number;
+    score: number;
+    totalMarks: number;
+    percentage: number;
+  }>>();
+  for (const [key, attempt] of latestByStudentAndAssessment) {
+    const assessmentId = String(attempt.assessmentId);
+    const summaryAssessment = allAssessments.find((item) => String(item.id) === assessmentId);
+    if (!summaryAssessment) continue;
+    const calculated = calculateAssessmentScore(
+      questionsByAssessment.get(assessmentId) ?? [],
+      attempt.answers,
+      typeof summaryAssessment.marksPerQuestion === "number"
+        ? summaryAssessment.marksPerQuestion
+        : 1,
+      typeof attempt.subjectiveMarks === "number" ? attempt.subjectiveMarks : 0,
+      typeof summaryAssessment.subjectiveMaximumMarks === "number"
+        ? summaryAssessment.subjectiveMaximumMarks
+        : 0,
+    );
+    const studentId = String(attempt.studentId);
+    allScoresByStudent.set(studentId, [
+      ...(allScoresByStudent.get(studentId) ?? []),
+      {
+        assessmentId,
+        title: String(summaryAssessment.title),
+        attempts: attemptsPerStudentAndAssessment.get(key) ?? 1,
+        mcqScore: calculated.mcqScore,
+        subjectiveMarks: calculated.subjectiveMarks,
+        score: calculated.score,
+        totalMarks: calculated.totalMarks,
+        percentage: calculated.percentage,
+      },
+    ]);
+  }
+  const allStudentIds = new Set(allScoresByStudent.keys());
+  const allStudentSummaries = new Map<string, {
+    name: string;
+    testScores: NonNullable<TeacherScoreReportRow["testScores"]>;
+    score: number;
+    totalMarks: number;
+    percentage: number;
+  }>();
+  for (const studentId of allStudentIds) {
+    const submittedScores = new Map(
+      (allScoresByStudent.get(studentId) ?? []).map((score) => [
+        score.assessmentId,
+        score,
+      ]),
+    );
+    const testScores = allAssessments.map((summaryAssessment) => {
+      const assessmentId = String(summaryAssessment.id);
+      const submittedScore = submittedScores.get(assessmentId);
+      if (submittedScore) return submittedScore;
+      const calculated = calculateAssessmentScore(
+        questionsByAssessment.get(assessmentId) ?? [],
+        {},
+        typeof summaryAssessment.marksPerQuestion === "number"
+          ? summaryAssessment.marksPerQuestion
+          : 1,
+        0,
+        typeof summaryAssessment.subjectiveMaximumMarks === "number"
+          ? summaryAssessment.subjectiveMaximumMarks
+          : 0,
+      );
+      return {
+        assessmentId,
+        title: String(summaryAssessment.title),
+        attempts: 0,
+        mcqScore: 0,
+        subjectiveMarks: 0,
+        score: 0,
+        totalMarks: calculated.totalMarks,
+        percentage: 0,
+      };
+    });
+    const score = Math.round(
+      testScores.reduce((total, item) => total + item.score, 0) * 100,
+    ) / 100;
+    const totalMarks = Math.round(
+      testScores.reduce((total, item) => total + item.totalMarks, 0) * 100,
+    ) / 100;
+    allStudentSummaries.set(studentId, {
+      name: String(studentsById.get(studentId)?.name ?? ""),
+      testScores,
+      score,
+      totalMarks,
+      percentage: totalMarks ? Math.round((score / totalMarks) * 100) : 0,
+    });
+  }
+  for (const row of reportRows) {
+    const summary = allStudentSummaries.get(row.studentId);
+    if (!summary) continue;
+    row.testScores = summary.testScores;
+    row.allTestsScore = summary.score;
+    row.allTestsTotalMarks = summary.totalMarks;
+    row.allTestsPercentage = summary.percentage;
+  }
+  reportRows.sort((left, right) => right.score - left.score || left.name.localeCompare(right.name));
+  let currentPosition = 0;
+  let previousScore: number | null = null;
+  reportRows.forEach((row, index) => {
+    if (row.score !== previousScore) currentPosition = index + 1;
+    row.position = currentPosition;
+    previousScore = row.score;
+  });
+  const overallRanks = [...allStudentSummaries.entries()].sort(
+    (left, right) =>
+      right[1].score - left[1].score ||
+      left[1].name.localeCompare(right[1].name),
+  );
+  currentPosition = 0;
+  previousScore = null;
+  const overallRankByStudent = new Map<string, number>();
+  overallRanks.forEach(([studentId, summary], index) => {
+    if (summary.score !== previousScore) currentPosition = index + 1;
+    overallRankByStudent.set(studentId, currentPosition);
+    previousScore = summary.score;
+  });
+  for (const row of reportRows) {
+    row.allTestsPosition = overallRankByStudent.get(row.studentId) ?? 0;
   }
 
   return {
@@ -736,9 +960,85 @@ export async function loadTeacherScoreReport(input: unknown) {
       title: String(assessment.title),
       subject: String(assessment.subject),
       kind: assessment.kind === "paper" ? "paper" as const : "test" as const,
+      marksPerQuestion:
+        typeof assessment.marksPerQuestion === "number"
+          ? assessment.marksPerQuestion
+          : 1,
+      subjectiveMaximumMarks:
+        typeof assessment.subjectiveMaximumMarks === "number"
+          ? assessment.subjectiveMaximumMarks
+          : 0,
     },
-    attempts: reportRows.reverse(),
+    attempts: reportRows,
+    allAssessments: allAssessments.map((item) => ({
+      id: String(item.id),
+      title: String(item.title),
+    })),
   };
+}
+
+export async function saveTeacherSubjectiveMarks(input: unknown) {
+  const session = await auth();
+  if (session?.user.role !== "teacher" || !session.user.schoolId) {
+    return { error: "Unauthorized." };
+  }
+  const parsed = z.object({
+    assessmentId: z.string().min(1),
+    attemptId: z.string().regex(/^[a-f\d]{24}$/i),
+    marks: z.number().min(0).max(10000)
+      .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8),
+  }).safeParse(input);
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid subjective marks." };
+  }
+  if (!process.env.MONGODB_URI || !process.env.MONGODB_DB_NAME) {
+    return { error: "Marks cannot be saved without a database." };
+  }
+  const database = await getDatabase();
+  const assessment = await database.collection("teacher_assessments").findOne({
+    id: parsed.data.assessmentId,
+    schoolId: session.user.schoolId,
+    teacherId: session.user.id,
+  });
+  const assignment = await loadTeacherAssignment(
+    database,
+    session.user.id,
+    session.user.schoolId,
+  );
+  if (!teacherCanAccessAssessment(assignment, assessment)) {
+    return { error: "Assessment not found in your assigned classes." };
+  }
+  const maximumMarks =
+    typeof assessment?.subjectiveMaximumMarks === "number"
+      ? assessment.subjectiveMaximumMarks
+      : 0;
+  if (parsed.data.marks > maximumMarks) {
+    return { error: `Subjective marks cannot exceed ${maximumMarks}.` };
+  }
+  const attempts = database.collection("teacher_assessment_attempts");
+  const attempt = await attempts.findOne({
+    _id: new ObjectId(parsed.data.attemptId),
+    schoolId: session.user.schoolId,
+    assessmentId: parsed.data.assessmentId,
+    status: { $in: ["completed", "interrupted", "expired", "closed"] },
+  });
+  if (!attempt) {
+    return { error: "Student attempt not found." };
+  }
+  const latestAttempt = await attempts.find({
+    schoolId: session.user.schoolId,
+    assessmentId: parsed.data.assessmentId,
+    studentId: attempt.studentId,
+    status: { $in: ["completed", "interrupted", "expired", "closed"] },
+  }).sort({ startedAt: -1, _id: -1 }).limit(1).next();
+  if (!latestAttempt || String(latestAttempt._id) !== parsed.data.attemptId) {
+    return { error: "Only the student's latest attempt can be graded. Refresh the score list." };
+  }
+  await attempts.updateOne(
+    { _id: attempt._id, schoolId: session.user.schoolId },
+    { $set: { subjectiveMarks: parsed.data.marks, subjectiveGradedBy: session.user.id, subjectiveGradedAt: new Date(), updatedAt: new Date() } },
+  );
+  return { error: null };
 }
 
 export async function restartTeacherAssessmentAttempt(input: unknown) {
@@ -934,6 +1234,10 @@ export async function suspendTeacherAssessmentAttempt(input: unknown) {
     typeof assessment?.marksPerQuestion === "number"
       ? assessment.marksPerQuestion
       : 1,
+    typeof attempt.subjectiveMarks === "number" ? attempt.subjectiveMarks : 0,
+    typeof assessment?.subjectiveMaximumMarks === "number"
+      ? assessment.subjectiveMaximumMarks
+      : 0,
   );
   const now = new Date();
   const startedAt = attempt.startedAt instanceof Date

@@ -106,6 +106,10 @@ export async function loadSchoolAdminAssessmentData() {
           typeof assessment.marksPerQuestion === "number"
             ? assessment.marksPerQuestion
             : 1,
+          typeof attempt.subjectiveMarks === "number" ? attempt.subjectiveMarks : 0,
+          typeof assessment.subjectiveMaximumMarks === "number"
+            ? assessment.subjectiveMaximumMarks
+            : 0,
         );
         const score = calculated.score;
         const total = calculated.totalMarks;
@@ -142,6 +146,10 @@ export async function loadSchoolAdminAssessmentData() {
           typeof assessment.marksPerQuestion === "number"
             ? assessment.marksPerQuestion
             : 1,
+        subjectiveMaximumMarks:
+          typeof assessment.subjectiveMaximumMarks === "number"
+            ? assessment.subjectiveMaximumMarks
+            : 0,
         active: Boolean(assessment.active),
         createdAt: String(assessment.createdAt ?? ""),
         questions: assessmentQuestions.map((question) => ({

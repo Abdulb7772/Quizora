@@ -110,16 +110,10 @@ function parseImportedMcqs(text: string): ImportedMcq[] {
     const optionPattern = /\*{0,2}\s*OPTION ([A-D])\s*:\s*\*{0,2}\s*/gi;
     const optionMatches = [...block.matchAll(optionPattern)];
     if (optionMatches.length < 4 || optionMatches.slice(0, 4).some((match, optionIndex) => match[1] !== optionLabels[optionIndex])) continue;
-    const marksPattern = /\*{0,2}\s*MARKS\s*:\s*\*{0,2}\s*/gi;
-    const marksMatches = [...block.matchAll(marksPattern)];
-    const marksMatch = marksMatches[marksMatches.length - 1];
     const question = block.slice(0, optionMatches[0].index ?? 0).replace(/\s+/g, " ").trim();
     const options = optionMatches.slice(0, 4).map((match, optionIndex) => {
       const start = (match.index ?? 0) + match[0].length;
-      const end = Math.min(
-        optionMatches[optionIndex + 1]?.index ?? block.length,
-        marksMatch?.index ?? block.length,
-      );
+      const end = optionMatches[optionIndex + 1]?.index ?? block.length;
       return block.slice(start, end).replace(/\s+/g, " ").trim();
     });
     parsed.push({ question, options });

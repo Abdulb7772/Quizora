@@ -225,6 +225,14 @@ export async function loadStudentAssessmentData() {
         : 1,
     ]),
   );
+  const historySubjectiveMaximumMarks = new Map(
+    historyAssessments.map((assessment) => [
+      String(assessment.id),
+      typeof assessment.subjectiveMaximumMarks === "number"
+        ? assessment.subjectiveMaximumMarks
+        : 0,
+    ]),
+  );
   const historyMcqs = historyAssessmentIds.length
     ? await database.collection("teacher_mcqs").find({
         schoolId: account.schoolId,
@@ -266,6 +274,8 @@ export async function loadStudentAssessmentData() {
       questions,
       answers,
       historyMarksPerQuestion.get(assessmentId) ?? 1,
+      typeof attempt.subjectiveMarks === "number" ? attempt.subjectiveMarks : 0,
+      historySubjectiveMaximumMarks.get(assessmentId) ?? 0,
     );
     const endedAt = attempt.endedAt ?? attempt.updatedAt ?? attempt.startedAt;
     const status = String(attempt.status);
@@ -290,6 +300,8 @@ export async function loadStudentAssessmentData() {
       studentRollNumber: account.rollNumber ?? "",
       answers,
       score: calculated.score,
+      mcqScore: calculated.mcqScore,
+      subjectiveMarks: calculated.subjectiveMarks,
       totalQuestions: calculated.totalQuestions,
       totalMarks: calculated.totalMarks,
       percentage: calculated.percentage,
@@ -350,6 +362,10 @@ export async function loadStudentAssessmentData() {
         typeof assessment.marksPerQuestion === "number"
           ? assessment.marksPerQuestion
           : 1,
+      subjectiveMaximumMarks:
+        typeof assessment.subjectiveMaximumMarks === "number"
+          ? assessment.subjectiveMaximumMarks
+          : 0,
       active: true,
       createdAt: String(assessment.createdAt),
     })),
@@ -472,6 +488,10 @@ export async function loadStudentAttemptReview(input: unknown) {
     storedQuestions,
     answers,
     marksPerQuestion,
+    typeof attempt.subjectiveMarks === "number" ? attempt.subjectiveMarks : 0,
+    typeof assessment.subjectiveMaximumMarks === "number"
+      ? assessment.subjectiveMaximumMarks
+      : 0,
   );
 
   return {
@@ -503,6 +523,10 @@ export async function loadStudentAttemptReview(input: unknown) {
       totalQuestions: calculated.totalQuestions,
       totalMarks: calculated.totalMarks,
       marksPerQuestion,
+      subjectiveMaximumMarks:
+        typeof assessment.subjectiveMaximumMarks === "number"
+          ? assessment.subjectiveMaximumMarks
+          : 0,
     },
   };
 }
@@ -827,6 +851,10 @@ export async function finishStudentAssessment(input: unknown) {
     questions,
     parsed.data.answers,
     marksPerQuestion,
+    typeof attempt.subjectiveMarks === "number" ? attempt.subjectiveMarks : 0,
+    typeof assessment?.subjectiveMaximumMarks === "number"
+      ? assessment.subjectiveMaximumMarks
+      : 0,
   );
   const result = await attempts.updateOne(
     filter,

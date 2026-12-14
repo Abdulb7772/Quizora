@@ -15,6 +15,8 @@ describe("assessment scoring", () => {
 
     expect(result).toEqual({
       score: 2.5,
+      mcqScore: 2.5,
+      subjectiveMarks: 0,
       totalQuestions: 2,
       totalMarks: 5,
       percentage: 50,
@@ -51,5 +53,23 @@ describe("assessment scoring", () => {
 
     expect(result.score).toBe(1);
     expect(result.totalMarks).toBe(1);
+  });
+
+  it("adds subjective marks into the earned and possible score", () => {
+    const result = calculateAssessmentScore(
+      [{ id: "question-1", correctOption: 3 }],
+      { "question-1": 3 },
+      2,
+      3.5,
+      5,
+    );
+
+    expect(result).toMatchObject({
+      score: 5.5,
+      mcqScore: 2,
+      subjectiveMarks: 3.5,
+      totalMarks: 7,
+      percentage: 79,
+    });
   });
 });

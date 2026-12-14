@@ -9,6 +9,8 @@ export function calculateAssessmentScore(
   questions: readonly AssessmentScoringQuestion[],
   answers: unknown,
   marksPerQuestion = 1,
+  subjectiveMarks = 0,
+  subjectiveMaximumMarks = 0,
 ) {
   const answerMap =
     answers && typeof answers === "object" && !Array.isArray(answers)
@@ -27,11 +29,25 @@ export function calculateAssessmentScore(
         : 0),
     0,
   );
-  const score = Math.round(correctAnswers * validMarksPerQuestion * 100) / 100;
+  const mcqScore =
+    Math.round(correctAnswers * validMarksPerQuestion * 100) / 100;
+  const validSubjectiveMaximum =
+    Number.isFinite(subjectiveMaximumMarks) && subjectiveMaximumMarks > 0
+      ? subjectiveMaximumMarks
+      : 0;
+  const validSubjectiveMarks =
+    Number.isFinite(subjectiveMarks) && subjectiveMarks > 0
+      ? Math.min(subjectiveMarks, validSubjectiveMaximum)
+      : 0;
+  const score = Math.round((mcqScore + validSubjectiveMarks) * 100) / 100;
   const totalMarks =
-    Math.round(questions.length * validMarksPerQuestion * 100) / 100;
+    Math.round(
+      (questions.length * validMarksPerQuestion + validSubjectiveMaximum) * 100,
+    ) / 100;
   return {
     score,
+    mcqScore,
+    subjectiveMarks: validSubjectiveMarks,
     totalQuestions: questions.length,
     totalMarks,
     percentage: totalMarks

@@ -42,6 +42,18 @@ const assessmentSchema = Yup.object({
         Math.abs(value * 100 - Math.round(value * 100)) < 1e-8,
     )
     .required("Marks per question are required."),
+  subjectiveMaximumMarks: Yup.number()
+    .typeError("Enter the maximum subjective marks.")
+    .min(0, "Subjective marks cannot be negative.")
+    .max(10000, "Subjective marks cannot exceed 10000.")
+    .test(
+      "decimal-places",
+      "Marks can have up to two decimal places.",
+      (value) =>
+        value === undefined ||
+        Math.abs(value * 100 - Math.round(value * 100)) < 1e-8,
+    )
+    .required("Enter the maximum subjective marks (use 0 if there are none)."),
   kind: Yup.string().oneOf(["test", "paper"]).required(),
   showAnswers: Yup.boolean(),
 });
@@ -52,6 +64,7 @@ type AssessmentFormValues = {
   subject: string;
   durationMinutes: string;
   marksPerQuestion: string;
+  subjectiveMaximumMarks: string;
   kind: "test" | "paper";
   showAnswers: boolean;
 };
@@ -62,6 +75,7 @@ const emptyAssessment: AssessmentFormValues = {
   subject: "",
   durationMinutes: "45",
   marksPerQuestion: "1",
+  subjectiveMaximumMarks: "0",
   kind: "test",
   showAnswers: false,
 };
@@ -122,6 +136,7 @@ export default function TeacherTestsPage() {
       showAnswers: assessment.showAnswers,
       durationMinutes: String(assessment.durationMinutes ?? 45),
       marksPerQuestion: String(assessment.marksPerQuestion ?? 1),
+      subjectiveMaximumMarks: String(assessment.subjectiveMaximumMarks ?? 0),
     });
     setNotice("");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -155,6 +170,7 @@ export default function TeacherTestsPage() {
           const cleanTitle = values.title.trim();
           const durationMinutes = Number(values.durationMinutes);
           const marksPerQuestion = Number(values.marksPerQuestion);
+          const subjectiveMaximumMarks = Number(values.subjectiveMaximumMarks);
 
           if (
             !teacher ||
@@ -178,6 +194,7 @@ export default function TeacherTestsPage() {
                       showAnswers: values.showAnswers,
                       durationMinutes,
                       marksPerQuestion,
+                      subjectiveMaximumMarks,
                     }
                   : assessment,
               )
@@ -192,6 +209,7 @@ export default function TeacherTestsPage() {
                   showAnswers: values.showAnswers,
                   durationMinutes,
                   marksPerQuestion,
+                  subjectiveMaximumMarks,
                   createdAt: new Date().toISOString(),
                 },
               ];
@@ -209,6 +227,8 @@ export default function TeacherTestsPage() {
               ...savedAssessment,
               durationMinutes: savedAssessment.durationMinutes ?? durationMinutes,
               marksPerQuestion: savedAssessment.marksPerQuestion ?? marksPerQuestion,
+              subjectiveMaximumMarks:
+                savedAssessment.subjectiveMaximumMarks ?? subjectiveMaximumMarks,
               createdAt: savedAssessment.createdAt || new Date().toISOString(),
             });
             if (result.error) {
@@ -288,6 +308,13 @@ export default function TeacherTestsPage() {
                   {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
                 </ErrorMessage>
               </label>
+              <label className="text-sm font-medium text-slate-200">
+                Maximum subjective marks
+                <Field className={fieldClass} max="10000" min="0" name="subjectiveMaximumMarks" step="0.01" type="number" />
+                <ErrorMessage name="subjectiveMaximumMarks">
+                  {(message) => <span className="mt-1 block text-xs text-rose-300" role="alert">{message}</span>}
+                </ErrorMessage>
+              </label>
             </div>
             <div className="mt-6"><p className="text-sm font-medium text-slate-200">Type</p><div className="mt-2 grid grid-cols-2 gap-3"><button className={`rounded-xl border px-4 py-3 text-sm font-semibold ${values.kind === "test" ? "border-cyan-300 bg-cyan-300/15 text-cyan-100" : "border-white/10 text-slate-400"}`} onClick={() => setFieldValue("kind", "test")} type="button">Test</button><button className={`rounded-xl border px-4 py-3 text-sm font-semibold ${values.kind === "paper" ? "border-cyan-300 bg-cyan-300/15 text-cyan-100" : "border-white/10 text-slate-400"}`} onClick={() => setFieldValue("kind", "paper")} type="button">Paper</button></div></div>
             <label className="mt-5 flex items-center gap-3 text-sm text-slate-200"><Field className="h-4 w-4 accent-cyan-300" name="showAnswers" type="checkbox" /> Show answers after students submit</label>
@@ -318,7 +345,7 @@ export default function TeacherTestsPage() {
                         <span className="rounded-full bg-cyan-300/10 px-2.5 py-1 text-xs font-semibold uppercase tracking-wider text-cyan-200">{assessment.kind}</span>
                         <h3 className="font-semibold text-white">{assessment.title}</h3>
                       </div>
-                      <p className="mt-2 text-sm text-slate-400">{assessmentClass?.name ?? "Assigned class"} · {assessment.subject} · {assessment.marksPerQuestion ?? 1} marks per MCQ · Answers {assessment.showAnswers ? "shown" : "hidden"}</p>
+                      <p className="mt-2 text-sm text-slate-400">{assessmentClass?.name ?? "Assigned class"} · {assessment.subject} · {assessment.marksPerQuestion ?? 1} marks per MCQ · {assessment.subjectiveMaximumMarks ?? 0} subjective marks · Answers {assessment.showAnswers ? "shown" : "hidden"}</p>
                       <p className="mt-1 text-xs text-slate-500">{assessment.attemptCount ?? 0} student attempts recorded</p>
                     </div>
                     <div className="flex shrink-0 gap-2">

@@ -4,6 +4,9 @@ import path from "node:path";
 const nextConfig: NextConfig = {
   experimental: {
     agentUpgrade: "security",
+    serverActions: {
+      bodySizeLimit: "8mb",
+    },
   },
   images: {
     remotePatterns: [
